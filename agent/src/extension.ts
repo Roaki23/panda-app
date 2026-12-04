@@ -21,7 +21,7 @@ const PROGRAMM_LOG = path.join(PANDA_DIR, 'v2', 'logs', 'panda.log');
 
 // true: Roboter fährt nicht (--dry-run). Erst auf false setzen, wenn alles getestet ist
 // und jemand mit Not-Halt am Roboter steht.
-const DRY_RUN = true;
+const DRY_RUN = false;
 // =========================
 
 const ALLOWED_ACTIONS = ['start', 'erkennen', 'antwort'];

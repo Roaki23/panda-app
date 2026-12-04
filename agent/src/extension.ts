@@ -162,12 +162,14 @@ function vorschauStarten() {
   });
   vorschau = p;
   let rest = '';
+  let letzteZeile = '';
   p.stdout?.on('data', (d: Buffer) => {
     rest += d.toString('utf8');
     let i: number;
     while ((i = rest.indexOf('\n')) >= 0) {
       const zeile = rest.slice(0, i).trim();
       rest = rest.slice(i + 1);
+      if (zeile && !zeile.startsWith('@@')) letzteZeile = zeile;
       if (zeile.startsWith('@@ANTWORT') && antwortWarter) {
         const w = antwortWarter;
         antwortWarter = null;
@@ -186,7 +188,7 @@ function vorschauStarten() {
       antwortWarter = null;
       w('');
     }
-    log(`Kamera: Kameradienst beendet (Code ${code})${code ? ': ' + fehler.trim().split('\n').pop() : ''}`);
+    log(`Kamera: Kameradienst beendet (Code ${code})${code ? ': ' + (fehler.trim().split('\n').pop() || letzteZeile) : ''}`);
   });
 }
 
@@ -273,12 +275,20 @@ function tunnelStarten() {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   tunnel = p;
+  let gefunden = '';
   const lesen = (d: Buffer) => {
     const m = d.toString('utf8').match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
-    if (m && m[0] !== tunnelUrl) {
-      tunnelUrl = m[0];
-      log(`Tunnel: bereit (${tunnelUrl})`);
-      lastBeat = 0; // neue Adresse sofort melden
+    if (m && m[0] !== gefunden) {
+      gefunden = m[0];
+      const url = m[0];
+      log(`Tunnel: Adresse ${url}, wird in 15 s gemeldet`);
+      // Erst melden, wenn die Adresse weltweit im DNS steht (sonst merken sich Geräte "unbekannt")
+      setTimeout(() => {
+        if (tunnel !== p) return;
+        tunnelUrl = url;
+        log('Tunnel: bereit');
+        lastBeat = 0; // neue Adresse sofort melden
+      }, 15_000);
     }
   };
   p.stdout?.on('data', lesen);

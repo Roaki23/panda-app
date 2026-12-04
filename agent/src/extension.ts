@@ -62,6 +62,9 @@ let proxy: http.Server | null = null;
 let sperreBis = 0;
 let programmLief = false;
 let letzterLauf: { zeit: string; meldung: string; fehler: boolean } | null = null;
+// Seit "Start" auf das Ende des Laufs warten (auch sehr kurze Läufe zwischen zwei Abfragen)
+let startZeit = 0;
+let startLogMtime = 0;
 let beendet = false;
 // Fernsteuerung: aktuelle Frage des Programms
 let frageId: string | null = null;      // in panda-data gemeldete Frage
@@ -330,6 +333,14 @@ function tunnelStarten() {
   });
 }
 
+function logMtime(): number {
+  try {
+    return fs.statSync(PROGRAMM_LOG).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
 // Letzte aussagekräftige Zeile aus dem Programm-Log (Abbruchgrund oder letzte Meldung)
 function laufErgebnis(): { zeit: string; meldung: string; fehler: boolean } | null {
   try {
@@ -395,6 +406,10 @@ async function aktionStart(cmd: any): Promise<Ergebnis> {
     if (!OBJEKT_RE.test(objekt)) return { state: 'error', message: 'Ungültiger Objektname' };
   }
   sperreBis = Date.now() + START_SPERRE_MS;
+  startZeit = Date.now();
+  startLogMtime = logMtime();
+  letzterLauf = null;
+  lastBeat = 0;
   fs.mkdirSync(FERN_DIR, { recursive: true });
   for (const f of ['anfrage.json', 'anfrage.jpg', 'antwort.json']) fs.rmSync(path.join(FERN_DIR, f), { force: true });
   await vorschauStoppen();
@@ -404,7 +419,14 @@ async function aktionStart(cmd: any): Promise<Ergebnis> {
 
 async function aktionErkennen(): Promise<Ergebnis> {
   if (await programmLaeuft()) return { state: 'error', message: 'Programm läuft gerade' };
-  if (!vorschau) return { state: 'error', message: 'Kamera nicht bereit' };
+  if (!vorschau) {
+    return {
+      state: 'error',
+      message: startZeit || Date.now() < sperreBis
+        ? 'Kamera gerade beim Programm – in ein paar Sekunden nochmal'
+        : 'Kamera nicht bereit (RealSense angesteckt?)',
+    };
+  }
   const antwort = await vorschauAuftrag({ befehl: 'foto', args: ['--conf', '0.4'], leise: true }, 60_000);
   if (antwort.rc !== 0) return { state: 'error', message: 'Erkennung fehlgeschlagen' };
   const daten = JSON.parse(
@@ -560,11 +582,27 @@ async function kameraPflegen(): Promise<boolean> {
   if (laeuft !== programmLief) {
     programmLief = laeuft;
     lastBeat = 0; // Status sofort melden
-    if (!laeuft) {
+    if (laeuft) log('Programm läuft');
+  }
+  // Lauf vorbei? Programm läuft nicht (mehr) und hat seit dem Start ins Log geschrieben
+  if (startZeit && !laeuft) {
+    const geschrieben = logMtime() > startLogMtime;
+    if (geschrieben && Date.now() - startZeit > 3000) {
       letzterLauf = laufErgebnis();
-      if (letzterLauf) log(`Programm beendet: ${letzterLauf.meldung}`);
+      log(`Programm beendet: ${letzterLauf?.meldung ?? '(keine Meldung)'}`);
+      startZeit = 0;
+      sperreBis = Date.now() + NACH_PROGRAMM_MS;
+      lastBeat = 0;
+    } else if (Date.now() - startZeit > START_SPERRE_MS) {
+      letzterLauf = {
+        zeit: '',
+        meldung: 'Programm ist nicht gestartet – Fehler im Terminal „Panda“ am Laptop (z. B. git pull).',
+        fehler: true,
+      };
+      log('Programm ist nicht gestartet');
+      startZeit = 0;
+      lastBeat = 0;
     }
-    log(laeuft ? 'Programm läuft' : 'Programm beendet');
   }
   // Programm weg (z. B. abgestürzt), aber Frage liegt noch: aufräumen
   if (!laeuft && Date.now() > sperreBis && frageLesen()) {
@@ -583,7 +621,7 @@ function planeTick(ms: number) {
   if (timer) clearTimeout(timer);
   timer = setTimeout(async () => {
     await tick();
-    planeTick(frageId ? POLL_FRAGE_MS : POLL_MS);
+    planeTick(frageId || startZeit ? POLL_FRAGE_MS : POLL_MS);
   }, ms);
 }
 

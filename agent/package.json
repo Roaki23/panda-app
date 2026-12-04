@@ -1,0 +1,25 @@
+{
+  "name": "panda-agent",
+  "displayName": "Panda Agent",
+  "description": "Führt Befehle aus der Panda-PWA aus",
+  "version": "0.0.1",
+  "publisher": "lokal",
+  "engines": { "vscode": "^1.80.0" },
+  "main": "./out/extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [
+      { "command": "panda.setToken", "title": "Panda: GitHub-Token setzen" }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.80.0",
+    "typescript": "^5.4.0"
+  }
+}

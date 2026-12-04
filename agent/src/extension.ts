@@ -15,14 +15,18 @@ const PANDA_DIR = path.join(os.homedir(), 'panda-test');
 const KAMERA_DIR = path.join(PANDA_DIR, 'RealSense');
 const KAMERA_PY = path.join(KAMERA_DIR, 'venv', 'bin', 'python');
 const CLOUDFLARED = path.join(os.homedir(), '.local', 'bin', 'cloudflared');
+// Austausch mit dem Programm (Version 2, fernsteuerung.py): Fragen, Übersicht, Ablageplan
+const FERN_DIR = path.join(os.homedir(), '.cache', 'ki-arm', 'fern');
 
 // true: Roboter fährt nicht (--dry-run). Erst auf false setzen, wenn alles getestet ist
 // und jemand mit Not-Halt am Roboter steht.
 const DRY_RUN = true;
 // =========================
 
-const ALLOWED_ACTIONS = ['start', 'erkennen'];
+const ALLOWED_ACTIONS = ['start', 'erkennen', 'antwort'];
 const POLL_MS = 10_000;              // Befehle alle 10 s abfragen
+const POLL_FRAGE_MS = 3_000;         // ... alle 3 s, solange das Programm auf eine Antwort wartet
+const FRAGE_MS = 1_500;              // so oft nach neuen Fragen des Programms sehen
 const HEARTBEAT_MS = 60_000;         // Lebenszeichen alle 60 s
 const MAX_COMMAND_AGE_MS = 180_000;  // ältere Befehle werden nicht mehr ausgeführt
 const KAMERA_PORT = 8765;            // Live-Bild des Kameradienstes (nur localhost)
@@ -36,7 +40,8 @@ const KAMERA_KEY = crypto.randomBytes(16).toString('hex');
 
 let token: string | undefined;
 let terminal: vscode.Terminal | undefined;
-let timer: ReturnType<typeof setInterval> | undefined;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let frageTimer: ReturnType<typeof setInterval> | undefined;
 let started = false;
 let busy = false;
 let lastBeat = 0;
@@ -56,6 +61,9 @@ let proxy: http.Server | null = null;
 let sperreBis = 0;
 let programmLief = false;
 let beendet = false;
+// Fernsteuerung: aktuelle Frage des Programms
+let frageId: string | null = null;      // in panda-data gemeldete Frage
+let frageBusy = false;
 
 type Init = { method?: string; body?: string; headers?: Record<string, string> };
 type Ergebnis = { state: string; message?: string };
@@ -306,15 +314,26 @@ function tunnelStarten() {
 // ---------- Aktionen ----------
 
 function startBefehl(objekt: string | null): string {
-  const teile = [
+  let optionen: string;
+  if (objekt) {
+    // Objekt aus der Liste: ein Foto, nur dieses Objekt, kein Auswahlfenster
+    optionen = `--ohne-scan --ohne-bild --klassen '${objekt}'`;
+  } else if (DRY_RUN) {
+    // Testmodus fährt nicht, also kein Suchlauf: sicherstes Objekt aus einem Foto
+    optionen = '--ohne-bild';
+  } else {
+    // Suchlauf; Übersicht, Ablageplan und Bestätigungen kommen in die PWA
+    optionen = '';
+  }
+  if (DRY_RUN) optionen += ' --dry-run';
+  return [
     'cd ~/panda-test',
-    'git pull --ff-only',
-    // --ohne-scan/--ohne-bild: keine Klick-Fenster am Laptop, Auswahl kommt aus der PWA
-    './bin/python panda_kamera_hoch.py --ohne-scan --ohne-bild' +
-      (objekt ? ` --klassen '${objekt}'` : '') +
-      (DRY_RUN ? ' --dry-run' : ''),
-  ];
-  return teile.join(' && ');
+    // neuester Stand von GitHub; ein Branch ohne Gegenstück auf GitHub läuft ohne pull
+    'if git rev-parse --abbrev-ref @{u} >/dev/null 2>&1; then git pull --ff-only; ' +
+      'else echo "Branch $(git branch --show-current) ist nicht auf GitHub: kein git pull"; fi',
+    'cd v2',
+    `KI_ARM_FERN=${FERN_DIR} ../bin/python panda_kamera_hoch.py ${optionen.trim()}`,
+  ].join(' && ');
 }
 
 function runInTerminal(command: string) {
@@ -333,6 +352,8 @@ async function aktionStart(cmd: any): Promise<Ergebnis> {
     if (!OBJEKT_RE.test(objekt)) return { state: 'error', message: 'Ungültiger Objektname' };
   }
   sperreBis = Date.now() + START_SPERRE_MS;
+  fs.mkdirSync(FERN_DIR, { recursive: true });
+  for (const f of ['anfrage.json', 'anfrage.jpg', 'antwort.json']) fs.rmSync(path.join(FERN_DIR, f), { force: true });
   await vorschauStoppen();
   runInTerminal(startBefehl(objekt));
   return { state: 'done', message: objekt ? `gestartet: ${objekt}` : 'gestartet' };
@@ -365,11 +386,77 @@ async function aktionErkennen(): Promise<Ergebnis> {
   return { state: 'done', message: `${objekte.length} Objektart(en) erkannt` };
 }
 
+function frageLesen(): any | null {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(FERN_DIR, 'anfrage.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+const ANTWORTEN: Record<string, string[]> = {
+  bestaetigung: ['ja', 'abbruch'],
+  auswahl: ['ok', 'abbruch'],
+  plan: ['starten', 'aendern', 'abbruch'],
+};
+
+function aktionAntwort(cmd: any): Ergebnis {
+  const frage = frageLesen();
+  if (!frage || frage.id !== cmd.id) return { state: 'error', message: 'Frage ist nicht mehr offen' };
+  const antwort = String(cmd.antwort);
+  if (!(ANTWORTEN[frage.art] ?? []).includes(antwort)) return { state: 'error', message: 'Ungültige Antwort' };
+  const daten: any = { id: frage.id, antwort };
+  if (frage.art === 'auswahl' && antwort === 'ok') {
+    const nummern = new Set((frage.objekte ?? []).map((o: any) => Number(o.nr)));
+    const auswahl = (Array.isArray(cmd.auswahl) ? cmd.auswahl : []).map(Number)
+      .filter((n: number) => nummern.has(n));
+    if (!auswahl.length) return { state: 'error', message: 'Kein Objekt gewählt' };
+    daten.auswahl = auswahl;
+  }
+  const ziel = path.join(FERN_DIR, 'antwort.json');
+  fs.writeFileSync(ziel + '.tmp', JSON.stringify(daten));
+  fs.renameSync(ziel + '.tmp', ziel);
+  return { state: 'done', message: 'Antwort übergeben' };
+}
+
+// Neue Frage des Programms nach panda-data melden (mit Bild), erledigte Frage wieder löschen
+async function frageMelden() {
+  if (frageBusy || !token) return;
+  frageBusy = true;
+  try {
+    const frage = frageLesen();
+    const id: string | null = frage ? String(frage.id) : null;
+    if (id === frageId) return;
+    if (frage) {
+      const daten: any = { ...frage };
+      delete daten.bild;
+      if (frage.bild) {
+        try {
+          daten.bild_b64 = fs.readFileSync(path.join(FERN_DIR, 'anfrage.jpg')).toString('base64');
+        } catch {
+          /* Bild fehlt: ohne */
+        }
+      }
+      await putFile('anfrage.json', JSON.stringify(daten), `frage ${frage.art}`);
+      log(`Frage an die PWA: ${frage.art}${frage.text ? ' – ' + frage.text : ''}`);
+      planeTick(500); // Antworten jetzt schneller abholen
+    } else {
+      await putFile('anfrage.json', JSON.stringify({ id: null }), 'frage erledigt');
+    }
+    frageId = id;
+  } catch (e) {
+    log(`Frage melden: ${String(e)}`);
+  } finally {
+    frageBusy = false;
+  }
+}
+
 async function runAction(cmd: any): Promise<Ergebnis> {
   const action = String(cmd.action);
   if (!ALLOWED_ACTIONS.includes(action)) return { state: 'error', message: 'Aktion nicht erlaubt' };
   if (action === 'start') return aktionStart(cmd);
   if (action === 'erkennen') return aktionErkennen();
+  if (action === 'antwort') return aktionAntwort(cmd);
   return { state: 'error', message: 'Unbekannte Aktion' };
 }
 
@@ -431,11 +518,25 @@ async function kameraPflegen(): Promise<boolean> {
     lastBeat = 0; // Status sofort melden
     log(laeuft ? 'Programm läuft' : 'Programm beendet');
   }
+  // Programm weg (z. B. abgestürzt), aber Frage liegt noch: aufräumen
+  if (!laeuft && Date.now() > sperreBis && frageLesen()) {
+    fs.rmSync(path.join(FERN_DIR, 'anfrage.json'), { force: true });
+    fs.rmSync(path.join(FERN_DIR, 'anfrage.jpg'), { force: true });
+  }
   // Läuft das Programm, liefert dessen eigener Kameradienst das Bild auf demselben Port.
   if (!laeuft && Date.now() > sperreBis) vorschauStarten();
   proxyStarten();
   tunnelStarten();
   return laeuft;
+}
+
+function planeTick(ms: number) {
+  if (beendet) return;
+  if (timer) clearTimeout(timer);
+  timer = setTimeout(async () => {
+    await tick();
+    planeTick(frageId ? POLL_FRAGE_MS : POLL_MS);
+  }, ms);
 }
 
 async function tick() {
@@ -467,13 +568,15 @@ async function startAgent() {
     log(`Start-Fehler: ${String(e)}`);
   }
   await tick();
-  timer = setInterval(tick, POLL_MS);
+  planeTick(POLL_MS);
+  frageTimer = setInterval(frageMelden, FRAGE_MS);
   log(`Agent gestartet${DRY_RUN ? ' (Testmodus: Roboter fährt nicht)' : ''}`);
 }
 
 function allesBeenden() {
   beendet = true;
-  if (timer) clearInterval(timer);
+  if (timer) clearTimeout(timer);
+  if (frageTimer) clearInterval(frageTimer);
   vorschau?.kill('SIGTERM');
   tunnel?.kill('SIGTERM');
   proxy?.close();

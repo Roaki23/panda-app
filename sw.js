@@ -1,4 +1,4 @@
-const CACHE = 'panda-v2';
+const CACHE = 'panda-v3';
 
 self.addEventListener('install', () => self.skipWaiting());
 

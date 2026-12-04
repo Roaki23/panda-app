@@ -99,6 +99,37 @@
     .dlg-actions button { padding: 10px 16px; border: 0; border-radius: 4px; cursor: pointer; background: var(--btn); color: #111; font-size: 1rem; }
     .hint { font-size: .8rem; color: #aab4c2; margin-top: 12px; }
 
+    /* Fragen des Programms (Fernsteuerung) */
+    #fern { width: min(96vw, 760px); max-height: 94vh; overflow: auto; padding: 16px; }
+    #fern h2 { margin-bottom: 8px; }
+    #fern .fern-text { margin: 6px 0 10px; font-size: .95rem; }
+    #fern .warnung {
+      background: #5a1f1f; border: 2px solid #e5534b; border-radius: 6px; padding: 12px;
+      font-size: 1.05rem; line-height: 1.4; color: #fff;
+    }
+    #fern img { width: 100%; border-radius: 6px; display: block; margin: 6px 0; cursor: zoom-in; background: #111; }
+    #fern img.gross { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; z-index: 99; margin: 0; border-radius: 0; cursor: zoom-out; }
+    #fern .liste { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; max-height: 40vh; overflow-y: auto; }
+    #fern .obj {
+      display: flex; align-items: center; gap: 10px; text-align: left; width: 100%;
+      background: var(--list-bg); color: var(--text); border: 1px solid #4a5568; border-radius: 6px;
+      padding: 8px 10px; font-size: .95rem; cursor: pointer;
+    }
+    #fern .obj.gewaehlt { background: #2f6b3a; border-color: #3fbf4f; }
+    #fern .obj.nein { opacity: .6; }
+    #fern .obj .nr {
+      min-width: 28px; height: 28px; border-radius: 50%; background: #3f4a5a; color: #fff;
+      display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: .85rem;
+    }
+    #fern .obj .reihe { margin-left: auto; font-weight: 700; color: #9fe6a8; }
+    #fern .obj small { display: block; opacity: .75; font-size: .78rem; }
+    #fern .knoepfe { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; margin-top: 12px; }
+    #fern .knoepfe button { padding: 12px 16px; border: 0; border-radius: 6px; cursor: pointer; font-size: 1rem; background: var(--btn); color: #111; }
+    #fern .knoepfe button.gruen { background: #3fbf4f; color: #fff; font-weight: 700; }
+    #fern .knoepfe button.rot { background: #e5534b; color: #fff; }
+    #fern .knoepfe button:disabled { opacity: .5; cursor: not-allowed; }
+    #fern .fern-status { font-size: .85rem; color: #e0a526; margin-top: 8px; min-height: 1.2em; }
+
     @media (max-width: 800px) {
       .camera { position: relative; top: auto; right: auto; margin: 116px auto 0; width: min(92vw, 360px); height: 200px; }
       main { padding-top: 24px; }
@@ -152,6 +183,13 @@
     </div>
   </dialog>
 
+  <dialog id="fern">
+    <h2 id="fern-titel">Frage vom Roboter</h2>
+    <div id="fern-inhalt"></div>
+    <div class="fern-status" id="fern-status"></div>
+    <div class="knoepfe" id="fern-knoepfe"></div>
+  </dialog>
+
 <script>
   const $ = (id) => document.getElementById(id);
   const statusText = $('status-text');
@@ -164,7 +202,8 @@
     statusText.textContent = text;
     statusDot.style.background = COLORS[level];
   }
-  let selected = null;        // gewähltes Objekt (null = beliebig)
+  let selected = null;        // gewähltes Objekt (null = beliebig / Suchlauf)
+  let dryRun = true;          // Testmodus laut Laptop
   let lastObjects = [];
   function setButtons(disabled) {
     $('btn-start').disabled = disabled;
@@ -269,7 +308,8 @@
     head.append(t, btn);
     objectList.appendChild(head);
 
-    addItem(null, 'Beliebig', 'sicherstes Objekt');
+    if (dryRun) addItem(null, 'Beliebig', 'sicherstes Objekt (Testmodus)');
+    else addItem(null, 'Suchlauf', 'Auswahl danach in der Übersicht');
     if (!list.length) {
       const empty = document.createElement('div');
       empty.className = 'empty';
@@ -281,7 +321,7 @@
         (o.konfidenz > 0 ? ' ' + Math.round(o.konfidenz * 100) + ' %' : '');
       addItem(o.name, o.name, info.trim());
     });
-    $('auswahl-text').textContent = 'Objekt: ' + (selected || 'beliebig');
+    $('auswahl-text').textContent = 'Objekt: ' + (selected || (dryRun ? 'beliebig' : 'Suchlauf'));
   }
   function addItem(value, label, info) {
     const item = document.createElement('div');
@@ -341,6 +381,151 @@
     camImg.src = camSrc + '&t=' + Date.now();
   }
 
+  // ---------- Fragen des Programms (Bestätigung, Übersicht, Ablageplan) ----------
+  const fernDlg = $('fern');
+  let fernId = null;          // angezeigte Frage
+  let fernWahl = [];          // Übersicht: gewählte Nummern in Reihenfolge
+  let fernSendet = false;
+  let programmLaeuft = false;
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function knopf(text, cls, onclick, disabled) {
+    const b = el('button', cls, text);
+    b.onclick = onclick;
+    b.disabled = !!disabled;
+    return b;
+  }
+  function fernBild(frage) {
+    if (!frage.bild_b64) return null;
+    const img = el('img');
+    img.src = 'data:image/jpeg;base64,' + frage.bild_b64;
+    img.alt = 'Bild vom Roboter';
+    img.onclick = () => img.classList.toggle('gross');
+    return img;
+  }
+
+  function fernZeigen(frage) {
+    const inhalt = $('fern-inhalt');
+    const kn = $('fern-knoepfe');
+    inhalt.innerHTML = '';
+    kn.innerHTML = '';
+    $('fern-status').textContent = '';
+    if (frage.art === 'bestaetigung') {
+      $('fern-titel').textContent = 'Bestätigung nötig';
+      inhalt.appendChild(el('div', 'warnung', frage.text || ''));
+      inhalt.appendChild(el('p', 'fern-text',
+        'Nur bestätigen, wenn du selbst am Roboter stehst und den Not-Halt in der Hand hast.'));
+      kn.append(
+        knopf('Abbruch', 'rot', () => fernAntwort('abbruch')),
+        knopf('Ja, ich stehe mit Not-Halt am Roboter', 'gruen', () => fernAntwort('ja')));
+    } else if (frage.art === 'auswahl') {
+      $('fern-titel').textContent = 'Übersicht: Objekte wählen';
+      inhalt.appendChild(el('p', 'fern-text',
+        'Objekte in der Reihenfolge antippen, in der sie gegriffen werden sollen. Nochmal tippen = wieder weg. Bild antippen = groß.'));
+      if (frage.hinweis) inhalt.appendChild(el('div', 'warnung', frage.hinweis));
+      const img = fernBild(frage);
+      if (img) inhalt.appendChild(img);
+      const liste = el('div', 'liste');
+      inhalt.appendChild(liste);
+      fernWahl = (frage.vorwahl || []).slice();
+      const los = knopf('Los', 'gruen', () => fernAntwort('ok', fernWahl), !fernWahl.length);
+      const malen = () => {
+        liste.innerHTML = '';
+        (frage.objekte || []).forEach((o) => {
+          const b = el('button', 'obj' + (fernWahl.includes(o.nr) ? ' gewaehlt' : '') + (o.erreichbar ? '' : ' nein'));
+          const nr = el('span', 'nr', String(o.nr));
+          const t = el('span', '', o.klasse);
+          const info = [];
+          if (o.hoehe_cm) info.push(o.hoehe_cm + ' cm hoch');
+          if (o.abstand_cm) info.push(o.abstand_cm + ' cm entfernt');
+          if (o.yolo_konf) info.push('YOLO ' + Math.round(o.yolo_konf * 100) + ' %');
+          if (!o.erreichbar) info.push('nicht greifbar: ' + (o.hinweis || '?'));
+          t.appendChild(el('small', '', info.join(' · ')));
+          b.append(nr, t);
+          const i = fernWahl.indexOf(o.nr);
+          if (i >= 0) b.appendChild(el('span', 'reihe', (i + 1) + '.'));
+          b.onclick = () => {
+            const j = fernWahl.indexOf(o.nr);
+            if (j >= 0) fernWahl.splice(j, 1); else fernWahl.push(o.nr);
+            los.disabled = !fernWahl.length || fernSendet;
+            malen();
+          };
+          liste.appendChild(b);
+        });
+      };
+      malen();
+      kn.append(knopf('Abbruch', 'rot', () => fernAntwort('abbruch')), los);
+    } else if (frage.art === 'plan') {
+      $('fern-titel').textContent = 'Ablageplan prüfen';
+      const teile = frage.teile || [];
+      const fehlt = frage.fehlt || [];
+      inhalt.appendChild(el('p', 'fern-text',
+        teile.length + ' von ' + (teile.length + fehlt.length) + ' Objekt(en) passen auf die Ablage. Grüne Zahl = Reihenfolge beim Ablegen.'));
+      if (fehlt.length) {
+        inhalt.appendChild(el('div', 'warnung',
+          'Passt nicht: ' + fehlt.map((f) => f.nr + ': ' + f.klasse + ' (' + f.grund + ')').join('; ')));
+      }
+      const img = fernBild(frage);
+      if (img) inhalt.appendChild(img);
+      kn.append(
+        knopf('Abbruch', 'rot', () => fernAntwort('abbruch')),
+        knopf('Auswahl ändern', '', () => fernAntwort('aendern')),
+        knopf(fehlt.length ? 'Nur mit den passenden starten' : 'Starten', 'gruen',
+          () => fernAntwort('starten'), !teile.length));
+    } else {
+      $('fern-titel').textContent = 'Unbekannte Frage';
+    }
+    if (!fernDlg.open) fernDlg.showModal();
+  }
+
+  async function fernAntwort(antwort, auswahl) {
+    if (fernSendet || !fernId) return;
+    fernSendet = true;
+    const id = fernId;
+    $('fern-knoepfe').querySelectorAll('button').forEach((b) => (b.disabled = true));
+    $('fern-status').textContent = 'Antwort wird gesendet … (bis zu 15 s)';
+    try {
+      const cid = await sendCommand('antwort', { id: id, antwort: antwort, auswahl: auswahl || [] });
+      const result = await waitForResult(cid);
+      if (result && result.state === 'done') {
+        if (fernId === id) { fernDlg.close(); }
+        setStatus('Antwort übergeben', 'ok');
+      } else {
+        $('fern-status').textContent = 'Fehler: ' + ((result && result.message) || 'keine Antwort vom Laptop');
+        $('fern-knoepfe').querySelectorAll('button').forEach((b) => (b.disabled = false));
+      }
+    } catch (e) {
+      $('fern-status').textContent = 'Fehler: ' + e.message;
+      $('fern-knoepfe').querySelectorAll('button').forEach((b) => (b.disabled = false));
+    } finally {
+      fernSendet = false;
+    }
+  }
+
+  async function fernPruefen() {
+    if (!hasCfg() || fernSendet) return;
+    try {
+      const frage = await readJson('anfrage.json');
+      const id = frage && frage.id ? String(frage.id) : null;
+      if (id === fernId) return;
+      fernId = id;
+      if (id) {
+        fernZeigen(frage);
+        if (navigator.vibrate) navigator.vibrate(200);
+      } else if (fernDlg.open) {
+        fernDlg.close();
+      }
+    } catch (e) { /* nächster Versuch */ }
+  }
+  // Während das Programm läuft alle 3 s nach Fragen sehen, sonst mit dem normalen Aktualisieren
+  setInterval(() => { if (programmLaeuft || fernId) fernPruefen(); }, 3000);
+  fernDlg.addEventListener('cancel', (e) => e.preventDefault());   // Esc schließt nicht aus Versehen
+
   // ---------- Ablauf ----------
   async function refresh() {
     if (!hasCfg()) {
@@ -359,12 +544,15 @@
       } else {
         const age = Date.now() - new Date(status.lastSeen).getTime();
         online = age < 180000;
+        dryRun = status.dryRun !== false;
         if (online) setStatus((status.state || 'Bereit') + (status.dryRun ? ' (Testmodus)' : ''), 'ok');
         else setStatus('Laptop offline', 'err');
       }
       setCamera(status && status.kamera, online);
       // Programm gestartet/beendet: der Videostrom wechselt die Quelle -> neu verbinden
       const state = status ? String(status.state) : '';
+      programmLaeuft = online && /läuft/i.test(state);
+      fernPruefen();
       if (lastState && state !== lastState) reconnectCamera();
       lastState = state;
       const obj = await readJson('objects.json');

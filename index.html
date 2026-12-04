@@ -46,6 +46,9 @@
       display: flex; align-items: center; gap: 6px;
     }
     .live::before { content: ""; width: 9px; height: 9px; background: #ff7b72; border-radius: 50%; }
+    .live[hidden] { display: none; }
+    .camera img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #111; }
+    .camera img[hidden] { display: none; }
     main { position: relative; padding: 130px 0 40px; display: flex; flex-direction: column; align-items: center; }
     h1 { margin: 0 0 .5rem; max-width: 520px; text-align: center; font-size: 2.3rem; line-height: 1.2; font-weight: 700; color: var(--title); }
     .subtitle { margin: 0 0 1.6rem; font-size: .95rem; text-align: center; }
@@ -57,8 +60,22 @@
       height: 220px; border: 2px solid var(--border); border-radius: 8px;
       background: var(--list-bg); display: flex; flex-direction: column; overflow-y: auto;
     }
-    .object-list .head { padding: 2px 8px; font-family: Consolas, monospace; color: #aab4c2; border-bottom: 2px solid #4a5568; }
-    .object-list .item { padding: 4px 8px; font-family: Consolas, monospace; font-size: .85rem; word-break: break-all; }
+    .object-list .head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 2px 4px 2px 8px; font-family: Consolas, monospace; color: #aab4c2; border-bottom: 2px solid #4a5568;
+    }
+    .object-list .head button {
+      background: transparent; color: var(--text); border: 1px solid #4a5568; border-radius: 4px;
+      cursor: pointer; font-size: .9rem; padding: 1px 6px;
+    }
+    .object-list .head button:disabled { opacity: .5; cursor: not-allowed; }
+    .object-list .item {
+      padding: 6px 8px; font-family: Consolas, monospace; font-size: .85rem; word-break: break-all;
+      cursor: pointer; border-bottom: 1px solid #2a3340;
+    }
+    .object-list .item:hover { background: #2a3442; }
+    .object-list .item.selected { background: #3f8f4f; color: #fff; }
+    .object-list .item small { display: block; opacity: .75; font-size: .75rem; }
     .object-list .empty { flex: 1; display: flex; align-items: center; justify-content: center; font-size: .85rem; color: #aab4c2; text-align: center; padding: 8px; }
     .actions { flex: 1; display: flex; flex-direction: column; gap: 17px; }
     .actions button {
@@ -68,6 +85,8 @@
     .actions button:hover { background: var(--btn-hover); }
     .actions button:active { transform: translateY(1px); }
     .actions button:disabled { opacity: .55; cursor: not-allowed; }
+    .actions #btn-start { flex: 1; min-height: 120px; }
+    .auswahl { margin: 0; text-align: center; font-size: .9rem; color: #c3ccd8; word-break: break-word; }
     .status { border-top: 1px solid #3f4a5a; background: var(--card-footer); padding: 14px; text-align: center; font-size: .95rem; }
     .dot { display: inline-block; width: 10px; height: 10px; background: #8b97a8; border-radius: 50%; margin-left: 4px; vertical-align: middle; }
 
@@ -92,26 +111,24 @@
   <button class="gear" id="btn-settings" title="Einstellungen">⚙</button>
 
   <div class="camera">
-    <div class="feed">Kamerabild (noch nicht angebunden)</div>
-    <div class="live">LIVE</div>
+    <div class="feed" id="cam-text">Kamera wird verbunden …</div>
+    <img id="cam-img" alt="Live-Kamerabild" hidden>
+    <div class="live" id="cam-live" hidden>LIVE</div>
   </div>
 
   <main>
     <h1>Willkommen beim Panda Steuerungssystem</h1>
-    <p class="subtitle">Bitte wählen Sie eine Aktion aus, um zu beginnen.</p>
+    <p class="subtitle">Objekt auswählen und Programm starten.</p>
 
     <div class="card">
       <div class="card-body">
         <div class="objects">
           <label>Verfügbare Objekte</label>
-          <div class="object-list" id="object-list">
-            <div class="head">--</div>
-            <div class="empty">No objects loaded</div>
-          </div>
+          <div class="object-list" id="object-list"></div>
         </div>
         <div class="actions">
           <button id="btn-start">Programm starten</button>
-          <button id="btn-repeat">Wiederholen</button>
+          <p class="auswahl" id="auswahl-text">Objekt: beliebig</p>
         </div>
       </div>
       <div class="status">
@@ -147,9 +164,12 @@
     statusText.textContent = text;
     statusDot.style.background = COLORS[level];
   }
+  let selected = null;        // gewähltes Objekt (null = beliebig)
+  let lastObjects = [];
   function setButtons(disabled) {
     $('btn-start').disabled = disabled;
-    $('btn-repeat').disabled = disabled;
+    const r = $('btn-erkennen');
+    if (r) r.disabled = disabled;
   }
 
   // ---------- Einstellungen ----------
@@ -211,9 +231,9 @@
     const d = await r.json();
     return JSON.parse(b64decode(d.content));
   }
-  async function sendCommand(action) {
+  async function sendCommand(action, extra) {
     const id = Date.now() + '-' + Math.random().toString(36).slice(2, 6);
-    const body = { action: action, createdAt: new Date().toISOString() };
+    const body = Object.assign({ action: action, createdAt: new Date().toISOString() }, extra || {});
     const r = await gh(`commands/${id}.json`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -231,59 +251,144 @@
     return null;
   }
 
-  // ---------- Anzeige ----------
+  // ---------- Objekte ----------
   function renderObjects(list) {
+    lastObjects = list;
+    if (selected && !list.some((o) => o.name === selected)) selected = null;
     objectList.innerHTML = '';
     const head = document.createElement('div');
     head.className = 'head';
-    head.textContent = '--';
+    const t = document.createElement('span');
+    t.textContent = 'Objekte';
+    const btn = document.createElement('button');
+    btn.id = 'btn-erkennen';
+    btn.title = 'Objekte mit der Kamera erkennen';
+    btn.textContent = '↻';
+    btn.disabled = busy;
+    btn.onclick = () => runAction('erkennen', null, 'Objekte erkannt');
+    head.append(t, btn);
     objectList.appendChild(head);
+
+    addItem(null, 'Beliebig', 'sicherstes Objekt');
     if (!list.length) {
       const empty = document.createElement('div');
       empty.className = 'empty';
-      empty.textContent = 'No objects loaded';
+      empty.textContent = 'Noch nichts erkannt. ↻ tippen.';
       objectList.appendChild(empty);
-      return;
     }
-    list.forEach((name) => {
-      const item = document.createElement('div');
-      item.className = 'item';
-      item.textContent = name;
-      objectList.appendChild(item);
+    list.forEach((o) => {
+      const info = (o.anzahl > 1 ? o.anzahl + '×' : '') +
+        (o.konfidenz > 0 ? ' ' + Math.round(o.konfidenz * 100) + ' %' : '');
+      addItem(o.name, o.name, info.trim());
     });
+    $('auswahl-text').textContent = 'Objekt: ' + (selected || 'beliebig');
+  }
+  function addItem(value, label, info) {
+    const item = document.createElement('div');
+    item.className = 'item' + (selected === value ? ' selected' : '');
+    item.textContent = label + ' ';
+    if (info) {
+      const sm = document.createElement('small');
+      sm.textContent = info;
+      item.appendChild(sm);
+    }
+    item.onclick = () => { selected = value; renderObjects(lastObjects); };
+    objectList.appendChild(item);
   }
 
+  // ---------- Kamera ----------
+  const camImg = $('cam-img');
+  const camText = $('cam-text');
+  const camLive = $('cam-live');
+  let camSrc = '';
+  let camOk = false;
+  function camShow(ok, text) {
+    camOk = ok;
+    camImg.hidden = !ok;
+    camLive.hidden = !ok;
+    camText.textContent = text || '';
+  }
+  let camErr = false;
+  let lastState = '';
+  camImg.onload = () => camShow(true);
+  camImg.onerror = () => { camErr = true; camShow(false, 'Kamera nicht erreichbar – neuer Versuch …'); };
+  function setCamera(kamera, online) {
+    if (!online || !kamera || !kamera.url) {
+      camSrc = '';
+      camImg.removeAttribute('src');
+      camShow(false, online ? 'Kamera-Tunnel startet …' : 'Laptop offline – kein Kamerabild');
+      return;
+    }
+    const src = kamera.url + '/stream?key=' + encodeURIComponent(kamera.key);
+    if (src !== camSrc) {
+      camSrc = src;
+      camErr = false;
+      camShow(false, 'Kamera wird verbunden …');
+      camImg.src = src;
+    }
+  }
+  // Abgerissenen Strom (z. B. beim Programmstart) alle 5 s neu verbinden
+  setInterval(() => {
+    if (!camSrc || camOk) return;
+    if (!camErr && camImg.naturalWidth > 0) { camShow(true); return; }
+    camErr = false;
+    camImg.src = camSrc + '&t=' + Date.now();
+  }, 5000);
+  function reconnectCamera() {
+    if (!camSrc) return;
+    camErr = false;
+    camShow(false, 'Kamera wird neu verbunden …');
+    camImg.src = camSrc + '&t=' + Date.now();
+  }
+
+  // ---------- Ablauf ----------
   async function refresh() {
-    if (!hasCfg()) { setStatus('Bitte Einstellungen öffnen', 'warn'); return; }
+    if (!hasCfg()) {
+      setStatus('Bitte Einstellungen öffnen', 'warn');
+      renderObjects([]);
+      setCamera(null, false);
+      camText.textContent = 'Kamera: erst Einstellungen öffnen (⚙)';
+      return;
+    }
     if (busy) return;
     try {
       const status = await readJson('status.json');
+      let online = false;
       if (!status) {
         setStatus('Laptop noch nie verbunden', 'warn');
       } else {
         const age = Date.now() - new Date(status.lastSeen).getTime();
-        if (age < 180000) setStatus(status.state || 'Bereit', 'ok');
+        online = age < 180000;
+        if (online) setStatus((status.state || 'Bereit') + (status.dryRun ? ' (Testmodus)' : ''), 'ok');
         else setStatus('Laptop offline', 'err');
       }
+      setCamera(status && status.kamera, online);
+      // Programm gestartet/beendet: der Videostrom wechselt die Quelle -> neu verbinden
+      const state = status ? String(status.state) : '';
+      if (lastState && state !== lastState) reconnectCamera();
+      lastState = state;
       const obj = await readJson('objects.json');
-      renderObjects(obj && obj.objects ? obj.objects : []);
+      const list = obj && Array.isArray(obj.objects)
+        ? obj.objects.map((o) => (typeof o === 'string' ? { name: o } : o))
+        : [];
+      renderObjects(list);
     } catch (e) {
       setStatus('Fehler: ' + e.message, 'err');
     }
   }
 
-  async function runAction(action, doneText) {
+  async function runAction(action, extra, doneText) {
     if (!hasCfg()) { openSettings(); return; }
     if (busy) return;
     busy = true;
     setButtons(true);
     try {
       setStatus('Befehl wird gesendet …', 'warn');
-      const id = await sendCommand(action);
+      const id = await sendCommand(action, extra);
       setStatus('Warte auf Laptop …', 'warn');
       const result = await waitForResult(id);
       if (!result) setStatus('Keine Antwort vom Laptop', 'err');
-      else if (result.state === 'done') setStatus(doneText, 'ok');
+      else if (result.state === 'done') setStatus(result.message || doneText, 'ok');
       else setStatus(result.message || 'Fehler', 'err');
     } catch (e) {
       setStatus('Fehler: ' + e.message, 'err');
@@ -294,11 +399,11 @@
     }
   }
 
-  $('btn-start').onclick = () => runAction('start', 'Programm gestartet');
-  $('btn-repeat').onclick = () => runAction('repeat', 'Wiederholt');
+  $('btn-start').onclick = () => runAction('start', { objekt: selected }, 'Programm gestartet');
 
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js');
 
+  renderObjects([]);
   refresh();
   setInterval(refresh, 15000);
 </script>

@@ -1,679 +1,273 @@
 <!doctype html>
 <html lang="de">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#181e29">
-  <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <link rel="manifest" href="manifest.webmanifest">
-  <link rel="icon" href="icon-192.png">
-  <link rel="apple-touch-icon" href="icon-192.png">
-  <title>Panda Steuerungssystem</title>
-  <style>
-    :root {
-      --bg: #232c39; --topbar: #181e29; --card: #2d3745; --card-footer: #354050;
-      --list-bg: #1d2430; --border: #b9c3d1; --btn: #9aa4b4; --btn-hover: #aeb8c8;
-      --title: #8fa1b7; --text: #d9dfe8;
-    }
-    * { box-sizing: border-box; }
-    html, body { min-height: 100%; }
-    body {
-      margin: 0; background: var(--bg); color: var(--text);
-      font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      padding-bottom: env(safe-area-inset-bottom);
-    }
-    .topbar { position: absolute; top: 0; left: 0; right: 0; height: 100px; background: var(--topbar); }
-    .gear {
-      position: absolute; top: 16px; left: 16px; z-index: 11;
-      width: 40px; height: 40px; font-size: 1.3rem; cursor: pointer;
-      background: transparent; color: var(--text);
-      border: 1px solid #3f4a5a; border-radius: 6px;
-    }
-    .camera {
-      position: fixed; top: 12px; right: 12px; width: 330px; height: 220px;
-      border: 3px solid #cfd8e4; border-radius: 14px; overflow: hidden;
-      background: #3a4352; box-shadow: 0 4px 16px rgba(0,0,0,.4); z-index: 10;
-    }
-    .camera .feed {
-      width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
-      color: #8b97a8; font-size: .9rem; text-align: center; padding: 8px;
-      background: repeating-linear-gradient(45deg, #3a4352, #3a4352 12px, #343c4a 12px, #343c4a 24px);
-    }
-    .live {
-      position: absolute; top: 10px; right: 10px; background: #d93a32; color: #fff;
-      font-weight: 600; font-size: .85rem; padding: 3px 9px; border-radius: 5px;
-      display: flex; align-items: center; gap: 6px;
-    }
-    .live::before { content: ""; width: 9px; height: 9px; background: #ff7b72; border-radius: 50%; }
-    .live[hidden] { display: none; }
-    .camera img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #111; }
-    .camera img[hidden] { display: none; }
-    main { position: relative; padding: 130px 0 40px; display: flex; flex-direction: column; align-items: center; }
-    h1 { margin: 0 0 .5rem; max-width: 520px; text-align: center; font-size: 2.3rem; line-height: 1.2; font-weight: 700; color: var(--title); }
-    .subtitle { margin: 0 0 1.6rem; font-size: .95rem; text-align: center; }
-    .card { width: 460px; max-width: 92vw; background: var(--card); border-radius: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.35); overflow: hidden; }
-    .card-body { display: flex; gap: 14px; padding: 22px 24px 24px; }
-    .objects { width: 150px; flex-shrink: 0; }
-    .objects label { display: block; text-align: center; margin-bottom: 6px; font-size: .95rem; color: #c3ccd8; }
-    .object-list {
-      height: 220px; border: 2px solid var(--border); border-radius: 8px;
-      background: var(--list-bg); display: flex; flex-direction: column; overflow-y: auto;
-    }
-    .object-list .head {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 2px 4px 2px 8px; font-family: Consolas, monospace; color: #aab4c2; border-bottom: 2px solid #4a5568;
-    }
-    .object-list .head button {
-      background: transparent; color: var(--text); border: 1px solid #4a5568; border-radius: 4px;
-      cursor: pointer; font-size: .9rem; padding: 1px 6px;
-    }
-    .object-list .head button:disabled { opacity: .5; cursor: not-allowed; }
-    .object-list .item {
-      padding: 6px 8px; font-family: Consolas, monospace; font-size: .85rem; word-break: break-all;
-      cursor: pointer; border-bottom: 1px solid #2a3340;
-    }
-    .object-list .item:hover { background: #2a3442; }
-    .object-list .item.selected { background: #3f8f4f; color: #fff; }
-    .object-list .item small { display: block; opacity: .75; font-size: .75rem; }
-    .object-list .empty { flex: 1; display: flex; align-items: center; justify-content: center; font-size: .85rem; color: #aab4c2; text-align: center; padding: 8px; }
-    .actions { flex: 1; display: flex; flex-direction: column; gap: 17px; }
-    .actions button {
-      padding: 15px 10px; background: var(--btn); color: #111; border: 0; border-radius: 4px;
-      cursor: pointer; font-size: 1.55rem; font-family: inherit;
-    }
-    .actions button:hover { background: var(--btn-hover); }
-    .actions button:active { transform: translateY(1px); }
-    .actions button:disabled { opacity: .55; cursor: not-allowed; }
-    .actions #btn-start { flex: 1; min-height: 120px; }
-    .auswahl { margin: 0; text-align: center; font-size: .9rem; color: #c3ccd8; word-break: break-word; }
-    .status { border-top: 1px solid #3f4a5a; background: var(--card-footer); padding: 14px; text-align: center; font-size: .95rem; }
-    .lauf { margin-top: 8px; font-size: .85rem; text-align: left; padding: 8px 10px; border-radius: 4px; background: #283241; word-break: break-word; }
-    .lauf.fehler { background: #4a2326; border-left: 3px solid #e5534b; }
-    .lauf[hidden] { display: none; }
-    .dot { display: inline-block; width: 10px; height: 10px; background: #8b97a8; border-radius: 50%; margin-left: 4px; vertical-align: middle; }
-
-    dialog { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 20px; width: min(92vw, 420px); }
-    dialog::backdrop { background: rgba(0,0,0,.6); }
-    dialog h2 { margin: 0 0 4px; font-size: 1.1rem; }
-    dialog label { display: block; margin: 12px 0 4px; font-size: .9rem; }
-    dialog input { width: 100%; padding: 10px; font-size: 1rem; background: var(--list-bg); color: var(--text); border: 1px solid #4a5568; border-radius: 4px; }
-    .dlg-actions { display: flex; gap: 10px; margin-top: 18px; justify-content: flex-end; }
-    .dlg-actions button { padding: 10px 16px; border: 0; border-radius: 4px; cursor: pointer; background: var(--btn); color: #111; font-size: 1rem; }
-    .hint { font-size: .8rem; color: #aab4c2; margin-top: 12px; }
-
-    /* Fragen des Programms (Fernsteuerung) */
-    #fern { width: min(96vw, 760px); max-height: 94vh; overflow: auto; padding: 16px; }
-    #fern h2 { margin-bottom: 8px; }
-    #fern .fern-text { margin: 6px 0 10px; font-size: .95rem; }
-    #fern .warnung {
-      background: #5a1f1f; border: 2px solid #e5534b; border-radius: 6px; padding: 12px;
-      font-size: 1.05rem; line-height: 1.4; color: #fff;
-    }
-    #fern img { width: 100%; border-radius: 6px; display: block; margin: 6px 0; cursor: zoom-in; background: #111; }
-    #fern img.gross { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; z-index: 99; margin: 0; border-radius: 0; cursor: zoom-out; }
-    #fern .liste { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; max-height: 40vh; overflow-y: auto; }
-    #fern .obj {
-      display: flex; align-items: center; gap: 10px; text-align: left; width: 100%;
-      background: var(--list-bg); color: var(--text); border: 1px solid #4a5568; border-radius: 6px;
-      padding: 8px 10px; font-size: .95rem; cursor: pointer;
-    }
-    #fern .obj.gewaehlt { background: #2f6b3a; border-color: #3fbf4f; }
-    #fern .obj.nein { opacity: .6; }
-    #fern .obj .nr {
-      min-width: 28px; height: 28px; border-radius: 50%; background: #3f4a5a; color: #fff;
-      display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: .85rem;
-    }
-    #fern .obj .reihe { margin-left: auto; font-weight: 700; color: #9fe6a8; }
-    #fern .obj small { display: block; opacity: .75; font-size: .78rem; }
-    #fern .knoepfe { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; margin-top: 12px; }
-    #fern .knoepfe button { padding: 12px 16px; border: 0; border-radius: 6px; cursor: pointer; font-size: 1rem; background: var(--btn); color: #111; }
-    #fern .knoepfe button.gruen { background: #3fbf4f; color: #fff; font-weight: 700; }
-    #fern .knoepfe button.rot { background: #e5534b; color: #fff; }
-    #fern .knoepfe button:disabled { opacity: .5; cursor: not-allowed; }
-    #fern .fern-status { font-size: .85rem; color: #e0a526; margin-top: 8px; min-height: 1.2em; }
-
-    @media (max-width: 800px) {
-      .camera { position: relative; top: auto; right: auto; margin: 116px auto 0; width: min(92vw, 360px); height: 200px; }
-      main { padding-top: 24px; }
-      h1 { font-size: 1.8rem; padding: 0 1rem; }
-    }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f5f7fa">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="dashboard.css">
+<script src="statistik.js" defer>
+</script>
+<script src="app.js" defer>
+</script>
+<title>Panda · Leitstand</title>
 </head>
 <body>
-  <div class="topbar"></div>
-  <button class="gear" id="btn-settings" title="Einstellungen">⚙</button>
-
-  <div class="camera">
-    <div class="feed" id="cam-text">Kamera wird verbunden …</div>
-    <img id="cam-img" alt="Live-Kamerabild" hidden>
-    <div class="live" id="cam-live" hidden>LIVE</div>
-  </div>
-
-  <main>
-    <h1>Willkommen beim Panda Steuerungssystem</h1>
-    <p class="subtitle">Objekt auswählen und Programm starten.</p>
-
-    <div class="card">
-      <div class="card-body">
-        <div class="objects">
-          <label>Verfügbare Objekte</label>
-          <div class="object-list" id="object-list"></div>
-        </div>
-        <div class="actions">
-          <button id="btn-start">Programm starten</button>
-          <p class="auswahl" id="auswahl-text">Objekt: beliebig</p>
-        </div>
-      </div>
-      <div class="status">
-        Systemstatus: <span id="status-text">…</span> <span class="dot" id="status-dot"></span>
-        <div class="lauf" id="lauf" hidden></div>
-      </div>
-    </div>
-  </main>
-
-  <dialog id="settings">
-    <h2>Einstellungen</h2>
-    <label for="cfg-owner">GitHub-Benutzername</label>
-    <input id="cfg-owner" autocomplete="off" autocapitalize="off">
-    <label for="cfg-repo">Daten-Repo</label>
-    <input id="cfg-repo" autocomplete="off" autocapitalize="off">
-    <label for="cfg-token">Token (nur für panda-data)</label>
-    <input id="cfg-token" type="password" autocomplete="off">
-    <p class="hint">Die Werte werden nur in diesem Browser gespeichert und nur an GitHub gesendet.</p>
-    <div class="dlg-actions">
-      <button id="cfg-cancel">Abbrechen</button>
-      <button id="cfg-save">Speichern</button>
-    </div>
-  </dialog>
-
-  <dialog id="fern">
-    <h2 id="fern-titel">Frage vom Roboter</h2>
-    <div id="fern-inhalt"></div>
-    <div class="fern-status" id="fern-status"></div>
-    <div class="knoepfe" id="fern-knoepfe"></div>
-  </dialog>
-
-<script>
-  const $ = (id) => document.getElementById(id);
-  const statusText = $('status-text');
-  const statusDot = $('status-dot');
-  const objectList = $('object-list');
-  const COLORS = { ok: '#3fbf4f', warn: '#e0a526', err: '#e5534b' };
-  let busy = false;
-
-  function setStatus(text, level) {
-    statusText.textContent = text;
-    statusDot.style.background = COLORS[level];
-  }
-  let selected = null;        // gewähltes Objekt (null = beliebig / Suchlauf)
-  let dryRun = true;          // Testmodus laut Laptop
-  let lastObjects = [];
-  function setButtons(disabled) {
-    $('btn-start').disabled = disabled;
-    const r = $('btn-erkennen');
-    if (r) r.disabled = disabled;
-  }
-
-  // ---------- Einstellungen ----------
-  function getCfg() {
-    try { return JSON.parse(localStorage.getItem('panda-cfg')); } catch (e) { return null; }
-  }
-  function hasCfg() {
-    const c = getCfg();
-    return !!(c && c.owner && c.repo && c.token);
-  }
-  const dlg = $('settings');
-  function openSettings() {
-    const c = getCfg() || {};
-    $('cfg-owner').value = c.owner || '';
-    $('cfg-repo').value = c.repo || 'panda-data';
-    $('cfg-token').value = c.token || '';
-    dlg.showModal();
-  }
-  $('btn-settings').onclick = openSettings;
-  $('cfg-cancel').onclick = () => dlg.close();
-  $('cfg-save').onclick = () => {
-    localStorage.setItem('panda-cfg', JSON.stringify({
-      owner: $('cfg-owner').value.trim(),
-      repo: $('cfg-repo').value.trim(),
-      token: $('cfg-token').value.trim()
-    }));
-    dlg.close();
-    refresh();
-  };
-
-  // ---------- GitHub-API ----------
-  function b64decode(b64) {
-    const bin = atob(b64.replace(/\n/g, ''));
-    return new TextDecoder().decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0)));
-  }
-  function b64encode(str) {
-    let bin = '';
-    new TextEncoder().encode(str).forEach((b) => (bin += String.fromCharCode(b)));
-    return btoa(bin);
-  }
-  function gh(path, options) {
-    const c = getCfg();
-    options = options || {};
-    return fetch(`https://api.github.com/repos/${c.owner}/${c.repo}/contents/${path}`, {
-      method: options.method,
-      body: options.body,
-      cache: 'no-store',
-      headers: Object.assign({
-        'Authorization': 'Bearer ' + c.token,
-        'Accept': 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28'
-      }, options.headers || {})
-    });
-  }
-  async function readJson(path) {
-    const r = await gh(path);
-    if (r.status === 404) return null;
-    if (!r.ok) throw new Error('GitHub ' + r.status);
-    const d = await r.json();
-    return JSON.parse(b64decode(d.content));
-  }
-  async function sendCommand(action, extra) {
-    const id = Date.now() + '-' + Math.random().toString(36).slice(2, 6);
-    const body = Object.assign({ action: action, createdAt: new Date().toISOString() }, extra || {});
-    const r = await gh(`commands/${id}.json`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: 'command ' + action, content: b64encode(JSON.stringify(body)) })
-    });
-    if (!r.ok) throw new Error('GitHub ' + r.status);
-    return id;
-  }
-  async function waitForResult(id) {
-    for (let i = 0; i < 30; i++) {            // bis ca. 90 Sekunden
-      await new Promise((res) => setTimeout(res, 3000));
-      const result = await readJson(`results/${id}.json`);
-      if (result && result.state !== 'running') return result;
-    }
-    return null;
-  }
-
-  // ---------- Objekte ----------
-  function renderObjects(list) {
-    lastObjects = list;
-    if (selected && !list.some((o) => o.name === selected)) selected = null;
-    objectList.innerHTML = '';
-    const head = document.createElement('div');
-    head.className = 'head';
-    const t = document.createElement('span');
-    t.textContent = 'Objekte';
-    const btn = document.createElement('button');
-    btn.id = 'btn-erkennen';
-    btn.title = 'Objekte mit der Kamera erkennen';
-    btn.textContent = '↻';
-    btn.disabled = busy;
-    btn.onclick = () => runAction('erkennen', null, 'Objekte erkannt');
-    head.append(t, btn);
-    objectList.appendChild(head);
-
-    if (dryRun) addItem(null, 'Beliebig', 'sicherstes Objekt (Testmodus)');
-    else addItem(null, 'Suchlauf', 'Auswahl danach in der Übersicht');
-    if (!list.length) {
-      const empty = document.createElement('div');
-      empty.className = 'empty';
-      empty.textContent = 'Noch nichts erkannt. ↻ tippen.';
-      objectList.appendChild(empty);
-    }
-    list.forEach((o) => {
-      const info = (o.anzahl > 1 ? o.anzahl + '×' : '') +
-        (o.konfidenz > 0 ? ' ' + Math.round(o.konfidenz * 100) + ' %' : '');
-      addItem(o.name, o.name, info.trim());
-    });
-    $('auswahl-text').textContent = 'Objekt: ' + (selected || (dryRun ? 'beliebig' : 'Suchlauf'));
-  }
-  function addItem(value, label, info) {
-    const item = document.createElement('div');
-    item.className = 'item' + (selected === value ? ' selected' : '');
-    item.textContent = label + ' ';
-    if (info) {
-      const sm = document.createElement('small');
-      sm.textContent = info;
-      item.appendChild(sm);
-    }
-    item.onclick = () => { selected = value; renderObjects(lastObjects); };
-    objectList.appendChild(item);
-  }
-
-  // ---------- Kamera ----------
-  const camImg = $('cam-img');
-  const camText = $('cam-text');
-  const camLive = $('cam-live');
-  let camSrc = '';
-  let camOk = false;
-  function camShow(ok, text) {
-    camOk = ok;
-    camImg.hidden = !ok;
-    camLive.hidden = !ok;
-    camText.textContent = text || '';
-  }
-  let camErr = false;
-  let lastState = '';
-  camImg.onload = () => camShow(true);
-  camImg.onerror = () => { camErr = true; camShow(false, 'Kamera nicht erreichbar – neuer Versuch …'); };
-  function setCamera(kamera, online) {
-    if (!online || !kamera || !kamera.url) {
-      camSrc = '';
-      camImg.removeAttribute('src');
-      camShow(false, online ? 'Kamera-Tunnel startet …' : 'Laptop offline – kein Kamerabild');
-      return;
-    }
-    const src = kamera.url + '/stream?key=' + encodeURIComponent(kamera.key);
-    if (src !== camSrc) {
-      camSrc = src;
-      camErr = false;
-      camShow(false, 'Kamera wird verbunden …');
-      camImg.src = src;
-    }
-  }
-  // Abgerissenen Strom (z. B. beim Programmstart) alle 5 s neu verbinden
-  setInterval(() => {
-    if (!camSrc || camOk) return;
-    if (!camErr && camImg.naturalWidth > 0) { camShow(true); return; }
-    camErr = false;
-    camImg.src = camSrc + '&t=' + Date.now();
-  }, 5000);
-  function reconnectCamera() {
-    if (!camSrc) return;
-    camErr = false;
-    camShow(false, 'Kamera wird neu verbunden …');
-    camImg.src = camSrc + '&t=' + Date.now();
-  }
-
-  // ---------- Fragen des Programms (Bestätigung, Übersicht, Ablageplan) ----------
-  const fernDlg = $('fern');
-  let fernId = null;          // angezeigte Frage
-  let fernWahl = [];          // Übersicht: gewählte Nummern in Reihenfolge
-  let fernSendet = false;
-  let programmLaeuft = false;
-
-  function el(tag, cls, text) {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text !== undefined) e.textContent = text;
-    return e;
-  }
-  function knopf(text, cls, onclick, disabled) {
-    const b = el('button', cls, text);
-    b.onclick = onclick;
-    b.disabled = !!disabled;
-    return b;
-  }
-  function fernBild(frage) {
-    if (!frage.bild_url && !frage.bild_b64) return null;
-    const img = el('img');
-    img.src = frage.bild_url || ('data:image/jpeg;base64,' + frage.bild_b64);
-    img.alt = 'Bild vom Roboter';
-    img.onclick = () => img.classList.toggle('gross');
-    return img;
-  }
-
-  function fernZeigen(frage) {
-    const inhalt = $('fern-inhalt');
-    const kn = $('fern-knoepfe');
-    inhalt.innerHTML = '';
-    kn.innerHTML = '';
-    $('fern-status').textContent = '';
-    if (frage.art === 'bestaetigung') {
-      $('fern-titel').textContent = 'Bestätigung nötig';
-      inhalt.appendChild(el('div', 'warnung', frage.text || ''));
-      inhalt.appendChild(el('p', 'fern-text',
-        'Nur bestätigen, wenn du selbst am Roboter stehst und den Not-Halt in der Hand hast.'));
-      kn.append(
-        knopf('Abbruch', 'rot', () => fernAntwort('abbruch')),
-        knopf('Ja, ich stehe mit Not-Halt am Roboter', 'gruen', () => fernAntwort('ja')));
-    } else if (frage.art === 'auswahl') {
-      $('fern-titel').textContent = 'Übersicht: Objekte wählen';
-      inhalt.appendChild(el('p', 'fern-text',
-        'Objekte in der Reihenfolge antippen, in der sie gegriffen werden sollen. Nochmal tippen = wieder weg. Bild antippen = groß.'));
-      if (frage.hinweis) inhalt.appendChild(el('div', 'warnung', frage.hinweis));
-      const img = fernBild(frage);
-      if (img) inhalt.appendChild(img);
-      const liste = el('div', 'liste');
-      inhalt.appendChild(liste);
-      fernWahl = (frage.vorwahl || []).slice();
-      const los = knopf('Los', 'gruen', () => fernAntwort('ok', fernWahl), !fernWahl.length);
-      const malen = () => {
-        liste.innerHTML = '';
-        (frage.objekte || []).forEach((o) => {
-          const b = el('button', 'obj' + (fernWahl.includes(o.nr) ? ' gewaehlt' : '') + (o.erreichbar ? '' : ' nein'));
-          const nr = el('span', 'nr', String(o.nr));
-          const t = el('span', '', o.klasse);
-          const info = [];
-          if (o.hoehe_cm) info.push(o.hoehe_cm + ' cm hoch');
-          if (o.abstand_cm) info.push(o.abstand_cm + ' cm entfernt');
-          if (o.yolo_konf) info.push('YOLO ' + Math.round(o.yolo_konf * 100) + ' %');
-          if (!o.erreichbar) info.push('nicht greifbar: ' + (o.hinweis || '?'));
-          t.appendChild(el('small', '', info.join(' · ')));
-          b.append(nr, t);
-          const i = fernWahl.indexOf(o.nr);
-          if (i >= 0) b.appendChild(el('span', 'reihe', (i + 1) + '.'));
-          b.onclick = () => {
-            const j = fernWahl.indexOf(o.nr);
-            if (j >= 0) fernWahl.splice(j, 1); else fernWahl.push(o.nr);
-            los.disabled = !fernWahl.length || fernSendet;
-            malen();
-          };
-          liste.appendChild(b);
-        });
-      };
-      malen();
-      kn.append(knopf('Abbruch', 'rot', () => fernAntwort('abbruch')), los);
-    } else if (frage.art === 'plan') {
-      $('fern-titel').textContent = 'Ablageplan prüfen';
-      const teile = frage.teile || [];
-      const fehlt = frage.fehlt || [];
-      inhalt.appendChild(el('p', 'fern-text',
-        teile.length + ' von ' + (teile.length + fehlt.length) + ' Objekt(en) passen auf die Ablage. Grüne Zahl = Reihenfolge beim Ablegen.'));
-      if (fehlt.length) {
-        inhalt.appendChild(el('div', 'warnung',
-          'Passt nicht: ' + fehlt.map((f) => f.nr + ': ' + f.klasse + ' (' + f.grund + ')').join('; ')));
-      }
-      const img = fernBild(frage);
-      if (img) inhalt.appendChild(img);
-      kn.append(
-        knopf('Abbruch', 'rot', () => fernAntwort('abbruch')),
-        knopf('Auswahl ändern', '', () => fernAntwort('aendern')),
-        knopf(fehlt.length ? 'Nur mit den passenden starten' : 'Starten', 'gruen',
-          () => fernAntwort('starten'), !teile.length));
-    } else {
-      $('fern-titel').textContent = 'Unbekannte Frage';
-    }
-    if (!fernDlg.open) fernDlg.showModal();
-  }
-
-  async function fernAntwort(antwort, auswahl) {
-    if (fernSendet || !fernId) return;
-    fernSendet = true;
-    const id = fernId;
-    $('fern-knoepfe').querySelectorAll('button').forEach((b) => (b.disabled = true));
-    $('fern-status').textContent = direktOk ? 'Antwort wird gesendet …' : 'Antwort wird gesendet … (über GitHub, bis zu 15 s)';
-    try {
-      const result = await befehl('antwort', { id: id, antwort: antwort, auswahl: auswahl || [] });
-      if (result && result.state === 'done') {
-        if (fernId === id) { fernDlg.close(); }
-        setStatus('Antwort übergeben', 'ok');
-      } else {
-        $('fern-status').textContent = 'Fehler: ' + ((result && result.message) || 'keine Antwort vom Laptop');
-        $('fern-knoepfe').querySelectorAll('button').forEach((b) => (b.disabled = false));
-      }
-    } catch (e) {
-      $('fern-status').textContent = 'Fehler: ' + e.message;
-      $('fern-knoepfe').querySelectorAll('button').forEach((b) => (b.disabled = false));
-    } finally {
-      fernSendet = false;
-    }
-  }
-
-  function frageAnwenden(frage) {
-    const id = frage && frage.id ? String(frage.id) : null;
-    if (id === fernId || fernSendet) return;
-    fernId = id;
-    if (id) {
-      fernZeigen(frage);
-      if (navigator.vibrate) navigator.vibrate(200);
-    } else if (fernDlg.open) {
-      fernDlg.close();
-    }
-  }
-  async function fernPruefen() {
-    if (!hasCfg() || fernSendet || direktOk) return;   // direkt verbunden: kommt über /zustand
-    try {
-      frageAnwenden(await readJson('anfrage.json'));
-    } catch (e) { /* nächster Versuch */ }
-  }
-  // Über GitHub (Notweg): während das Programm läuft alle 3 s nach Fragen sehen
-  setInterval(() => { if (programmLaeuft || fernId) fernPruefen(); }, 3000);
-
-  // ---------- Direkte Verbindung zum Laptop (Tunnel) ----------
-  let direkt = null;          // {url, key} aus status.json
-  let direktOk = false;       // letzte direkte Anfrage hat geklappt
-  async function direktFetch(pfad, optionen, ms) {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), ms);
-    try {
-      const r = await fetch(direkt.url + pfad + (pfad.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(direkt.key),
-        Object.assign({ cache: 'no-store', signal: ctrl.signal }, optionen || {}));
-      if (!r.ok) throw new Error('Laptop ' + r.status);
-      return r;
-    } finally {
-      clearTimeout(t);
-    }
-  }
-  // Befehl senden: direkt über den Tunnel, sonst über GitHub
-  async function befehl(action, extra) {
-    if (direkt) {
-      try {
-        // text/plain: einfache Anfrage ohne Vorab-Prüfung (schneller)
-        const r = await direktFetch('/befehl', {
-          method: 'POST', headers: { 'Content-Type': 'text/plain' },
-          body: JSON.stringify(Object.assign({ action: action }, extra || {})),
-        }, 70000);
-        direktOk = true;
-        return await r.json();
-      } catch (e) {
-        direktOk = false;   // weiter über GitHub
-      }
-    }
-    setStatus('Befehl über GitHub …', 'warn');
-    const id = await sendCommand(action, extra);
-    return await waitForResult(id);
-  }
-  function zeigeLauf(ll, laeuft) {
-    const lauf = $('lauf');
-    if (ll && ll.meldung && !laeuft) {
-      lauf.hidden = false;
-      lauf.className = 'lauf' + (ll.fehler ? ' fehler' : '');
-      lauf.textContent = 'Letzter Lauf' + (ll.zeit ? ' (' + ll.zeit.slice(11, 16) + ' Uhr)' : '') + ': ' + ll.meldung;
-    } else {
-      lauf.hidden = true;
-    }
-  }
-  let zustandLaeuft = false;
-  async function zustandDirekt() {
-    if (!direkt || zustandLaeuft) return;
-    zustandLaeuft = true;
-    try {
-      const z = await (await direktFetch('/zustand', null, 4000)).json();
-      direktOk = true;
-      dryRun = z.dryRun !== false;
-      if (!busy) setStatus(z.state + (z.dryRun ? ' (Testmodus)' : ''), 'ok');
-      const vorher = programmLaeuft;
-      programmLaeuft = !!z.programmLaeuft;
-      if (vorher !== programmLaeuft) reconnectCamera();
-      zeigeLauf(z.letzterLauf, programmLaeuft);
-      if (z.frage && z.frage.bild) {
-        z.frage.bild_url = direkt.url + '/frage.jpg?id=' + encodeURIComponent(z.frage.id) + '&key=' + encodeURIComponent(direkt.key);
-      }
-      frageAnwenden(z.frage);
-    } catch (e) {
-      direktOk = false;
-    } finally {
-      zustandLaeuft = false;
-    }
-  }
-  setInterval(zustandDirekt, 1000);
-  fernDlg.addEventListener('cancel', (e) => e.preventDefault());   // Esc schließt nicht aus Versehen
-
-  // ---------- Ablauf ----------
-  async function refresh() {
-    if (!hasCfg()) {
-      setStatus('Bitte Einstellungen öffnen', 'warn');
-      renderObjects([]);
-      setCamera(null, false);
-      camText.textContent = 'Kamera: erst Einstellungen öffnen (⚙)';
-      return;
-    }
-    if (busy) return;
-    try {
-      const status = await readJson('status.json');
-      let online = false;
-      if (!status) {
-        setStatus('Laptop noch nie verbunden', 'warn');
-      } else {
-        const age = Date.now() - new Date(status.lastSeen).getTime();
-        online = age < 180000;
-        if (!direktOk) {
-          dryRun = status.dryRun !== false;
-          if (online) setStatus((status.state || 'Bereit') + (status.dryRun ? ' (Testmodus)' : ''), 'ok');
-          else setStatus('Laptop offline', 'err');
-        }
-      }
-      direkt = online && status.kamera && status.kamera.url ? status.kamera : null;
-      if (!direkt) direktOk = false;
-      setCamera(status && status.kamera, online);
-      if (!direktOk) {
-        // Notweg über GitHub: Status, letzter Lauf und Fragen von dort
-        const state = status ? String(status.state) : '';
-        zeigeLauf(status && status.letzterLauf, /läuft/i.test(state));
-        programmLaeuft = online && /läuft/i.test(state);
-        fernPruefen();
-        if (lastState && state !== lastState) reconnectCamera();
-        lastState = state;
-        zustandDirekt();   // gleich die direkte Verbindung versuchen
-      }
-      const obj = await readJson('objects.json');
-      const list = obj && Array.isArray(obj.objects)
-        ? obj.objects.map((o) => (typeof o === 'string' ? { name: o } : o))
-        : [];
-      renderObjects(list);
-    } catch (e) {
-      setStatus('Fehler: ' + e.message, 'err');
-    }
-  }
-
-  async function runAction(action, extra, doneText) {
-    if (!hasCfg()) { openSettings(); return; }
-    if (busy) return;
-    busy = true;
-    setButtons(true);
-    try {
-      setStatus('Befehl wird gesendet …', 'warn');
-      const result = await befehl(action, extra);
-      if (!result) setStatus('Keine Antwort vom Laptop', 'err');
-      else if (result.state === 'done') setStatus(result.message || doneText, 'ok');
-      else setStatus(result.message || 'Fehler', 'err');
-    } catch (e) {
-      setStatus('Fehler: ' + e.message, 'err');
-    } finally {
-      busy = false;
-      setButtons(false);
-      setTimeout(refresh, direktOk ? 1500 : 4000);
-    }
-  }
-
-  $('btn-start').onclick = () => runAction('start', { objekt: selected }, 'Programm gestartet');
-
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js');
-
-  renderObjects([]);
-  refresh();
-  setInterval(refresh, 15000);
-</script>
+<aside class="sidebar">
+<a class="brand" href="#leitstand">
+<span class="brand-mark">p</span>
+<span>Panda<small>ROBOTIK · LEITSTAND</small>
+</span>
+</a>
+<nav aria-label="Hauptnavigation">
+<a href="#leitstand" class="active">
+<span aria-hidden="true">▦</span> Übersicht</a>
+<a href="#erkennung">
+<span aria-hidden="true">◎</span> Erkennung</a>
+<a href="#statistik">
+<span aria-hidden="true">▥</span> Auswertung</a>
+<a href="#verlauf">
+<span aria-hidden="true">◷</span> Laufhistorie</a>
+</nav>
+<div class="sidebar-bottom">
+<span class="system-label">FRANKA EMIKA PANDA</span>
+<p>RealSense · KI Arm</p>
+<button id="btn-settings" class="secondary">Verbindung einrichten</button>
+</div>
+</aside>
+<main id="leitstand">
+<header class="page-header">
+<div>
+<p class="eyebrow">ARBEITSPLATZ / PANDA</p>
+<h1>Alles im Blick.</h1>
+<p class="muted">Erkennen, auswählen und den nächsten Lauf vorbereiten.</p>
+</div>
+<div class="connection">
+<span class="dot" id="status-dot">
+</span>
+<span id="status-text" role="status">Nicht verbunden</span>
+<small id="verbindung">Verbindung wird geprüft</small>
+</div>
+</header>
+<div class="workspace">
+<section class="panel live-panel" aria-labelledby="live-title">
+<div class="panel-heading">
+<div>
+<p class="eyebrow">ARBEITSRAUM</p>
+<h2 id="live-title">Live-Kamera</h2>
+</div>
+<button id="kamera-neu" class="quiet">Neu verbinden</button>
+</div>
+<div class="camera">
+<div class="feed" id="cam-text">Kamera wird verbunden …</div>
+<img id="cam-img" alt="Livebild der RealSense-Kamera" hidden>
+<span class="live" id="cam-live" hidden>LIVE</span>
+</div>
+<div class="camera-footer">
+<span>Intel RealSense D435i</span>
+<span id="kamera-status">Warte auf Bild</span>
+</div>
+</section>
+<section class="panel control-panel" aria-labelledby="auftrag-title">
+<div class="panel-heading">
+<div>
+<p class="eyebrow">NÄCHSTER LAUF</p>
+<h2 id="auftrag-title">Auftrag vorbereiten</h2>
+</div>
+<span class="badge" id="modus">—</span>
+</div>
+<div class="panel-content">
+<label class="field-label" for="objekt-suche">Einkaufsliste / Objektauswahl</label>
+<input id="objekt-suche" type="search" placeholder="Objekt suchen …" autocomplete="off">
+<div class="object-list" id="object-list">
+</div>
+<button class="quiet add-object" id="objekt-neu">＋ Neues Objekt hinzufügen</button>
+<p class="auswahl" id="auswahl-text">Objekt: Suchlauf</p>
+<button id="btn-start" class="primary start">Programm starten <span aria-hidden="true">▷</span>
+</button>
+<p class="micro">Die Sicherheitsbestätigung erscheint vor der Bewegung.</p>
+<div class="lauf" id="lauf" role="status" hidden>
+</div>
+</div>
+</section>
+<section class="panel detection-panel" id="erkennung" aria-labelledby="erkennung-title">
+<div class="panel-heading">
+<div>
+<p class="eyebrow">WAHRNEHMUNG</p>
+<h2 id="erkennung-title">Erkennung & Ablage</h2>
+</div>
+<button id="btn-erkennen" class="primary">Neu erkennen</button>
+</div>
+<div class="recognition-layout">
+<div>
+<div class="recognition-meta">
+<span id="erkennung-zeit">Noch keine Erkennung</span>
+<span class="legend">
+<i class="blue">
+</i> YOLO <i class="purple">
+</i> ChatGPT</span>
+</div>
+<div id="erkennung-liste">
+<p class="empty">Erkennung starten, um Objekte und Konfidenzen zu sehen.</p>
+</div>
+</div>
+<div class="placement">
+<h3>Ablagefläche</h3>
+<fieldset class="segment">
+<legend class="sr-only">Ablage wählen</legend>
+<label>
+<input type="radio" name="ablage" value="standard" checked> Standard</label>
+<label>
+<input type="radio" name="ablage" value="individuell"> Individuell</label>
+</fieldset>
+<p id="ablage-hilfe" class="muted">Die bestehende Ablagefläche verwenden.</p>
+<p class="micro">Individuell: nach dem Suchlauf einen Bereich im Übersichtsbild ziehen. Die Ablageplanung prüft den Platz vor dem Start.</p>
+</div>
+</div>
+</section>
+</div>
+<section id="statistik" class="analytics" aria-labelledby="statistik-title">
+<div class="section-heading">
+<div>
+<p class="eyebrow">BETRIEB & QUALITÄT</p>
+<h2 id="statistik-title">Jeder Lauf zählt.</h2>
+<p id="statistik-hinweis" class="muted">Statistiken werden vom Laborrechner geladen.</p>
+</div>
+<div class="filters">
+<label class="sr-only" for="zeitraum">Zeitraum</label>
+<select id="zeitraum">
+<option value="alle">Gesamter Zeitraum</option>
+<option value="7">Letzte 7 Tage</option>
+<option value="30">Letzte 30 Tage</option>
+</select>
+<label class="sr-only" for="statistik-modus">Betriebsart</label>
+<select id="statistik-modus">
+<option value="echt">Echte Läufe</option>
+<option value="test">Testläufe</option>
+</select>
+<button id="statistik-neu" class="secondary">Aktualisieren</button>
+</div>
+</div>
+<div class="metrics">
+<article class="metric">
+<span>Erfasste Läufe</span>
+<strong id="metric-laeufe">—</strong>
+<small id="metric-offen">Keine Daten</small>
+</article>
+<article class="metric green">
+<span>Ablage-Erfolgsquote</span>
+<strong id="metric-rate">—</strong>
+<small id="metric-rate-detail">Bestätigt / abgeschlossene Versuche</small>
+</article>
+<article class="metric blue">
+<span>Bestätigt abgelegt</span>
+<strong id="metric-abgelegt">—</strong>
+<small>Vom Ablauf als abgelegt bestätigt</small>
+</article>
+<article class="metric coral">
+<span>Abgebrochene Läufe</span>
+<strong id="metric-abbruch">—</strong>
+<small id="metric-skip">Übersprungen: —</small>
+</article>
+</div>
+<div class="analysis-grid">
+<article class="panel">
+<div class="panel-heading">
+<h3>Ablage nach Objekt</h3>
+<span class="muted">Erfolg / Versuche</span>
+</div>
+<div class="panel-content" id="objekt-statistik">
+<p class="empty">Noch keine auswertbaren Läufe.</p>
+</div>
+</article>
+<article class="panel">
+<div class="panel-heading">
+<h3>Fehler & Abbrüche</h3>
+<span class="badge">Nach Häufigkeit</span>
+</div>
+<div class="panel-content" id="fehler-statistik">
+<p class="empty">Noch keine Fehlerdaten.</p>
+</div>
+</article>
+</div>
+<p class="micro">„Bestätigt abgelegt“ ist die Rückmeldung des Programmablaufs, keine unabhängige visuelle Qualitätskontrolle. Testläufe zählen nicht zur echten Erfolgsquote. Unvollständige Läufe bleiben als ungeklärt sichtbar.</p>
+</section>
+<section class="panel history" id="verlauf">
+<div class="panel-heading">
+<div>
+<p class="eyebrow">PROTOKOLL</p>
+<h2>Laufhistorie</h2>
+</div>
+<button id="export" class="secondary" disabled>JSON exportieren</button>
+</div>
+<div class="table-scroll">
+<table>
+<thead>
+<tr>
+<th>Start</th>
+<th>Ergebnis</th>
+<th>Objekte</th>
+<th>Ablagen</th>
+<th>Dauer</th>
+<th>Details</th>
+</tr>
+</thead>
+<tbody id="lauf-tabelle">
+<tr>
+<td colspan="6" class="empty">Noch keine Läufe verfügbar.</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<footer class="page-footer">
+<span>Panda / KI Arm</span>
+<span id="datenstand">Keine Verbindung zum Laborrechner</span>
+</footer>
+</main>
+<dialog id="settings">
+<h2>Verbindung einrichten</h2>
+<p class="muted">Zugang zum Panda Agent auf dem Laborrechner.</p>
+<label for="cfg-owner">GitHub-Benutzername</label>
+<input id="cfg-owner" autocomplete="off" autocapitalize="off">
+<label for="cfg-repo">Daten-Repository</label>
+<input id="cfg-repo" autocomplete="off" autocapitalize="off">
+<label for="cfg-token">Token (nur für panda-data)</label>
+<input id="cfg-token" type="password" autocomplete="off">
+<p class="hint">Der Token bleibt in diesem Browser und wird ausschließlich an GitHub gesendet.</p>
+<div class="dlg-actions">
+<button id="cfg-cancel" class="secondary">Abbrechen</button>
+<button id="cfg-save" class="primary">Speichern</button>
+</div>
+</dialog>
+<dialog id="neues-objekt">
+<form id="objekt-form">
+<h2>Neues Objekt</h2>
+<p class="muted">Name und kurze Beschreibung für das Objektwissen. Das Erkennungsmodell muss anschließend mit passenden Bildern trainiert werden.</p>
+<label for="neu-name">Name</label>
+<input id="neu-name" required maxlength="40" placeholder="z. B. roter_becher">
+<label for="neu-beschreibung">Kurze Beschreibung</label>
+<textarea id="neu-beschreibung" required maxlength="500" rows="3" placeholder="Roter Kunststoffbecher, rund, ohne Henkel">
+</textarea>
+<p id="neu-status" role="status">
+</p>
+<div class="dlg-actions">
+<button id="neu-abbrechen" type="button" class="secondary">Abbrechen</button>
+<button id="neu-speichern" class="primary">Objekt speichern</button>
+</div>
+</form>
+</dialog>
+<dialog id="fern">
+<h2 id="fern-titel">Frage vom Roboter</h2>
+<div id="fern-inhalt">
+</div>
+<div class="fern-status" id="fern-status" role="status">
+</div>
+<div class="knoepfe" id="fern-knoepfe">
+</div>
+</dialog>
 </body>
 </html>

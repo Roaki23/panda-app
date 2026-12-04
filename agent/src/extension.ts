@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as crypto from 'crypto';
 import { spawn, execFile, ChildProcess } from 'child_process';
+import { auswerten, bereichPruefen } from './auswertung';
 
 // ===== HIER ANPASSEN =====
 const OWNER = 'Roaki23';
@@ -24,7 +25,7 @@ const PROGRAMM_LOG = path.join(PANDA_DIR, 'v2', 'logs', 'panda.log');
 const DRY_RUN = false;
 // =========================
 
-const ALLOWED_ACTIONS = ['start', 'erkennen', 'antwort'];
+const ALLOWED_ACTIONS = ['start', 'erkennen', 'antwort', 'objekt_anlegen'];
 const POLL_MS = 10_000;              // Befehle alle 10 s abfragen
 const POLL_FRAGE_MS = 3_000;         // ... alle 3 s, solange das Programm auf eine Antwort wartet
 const FRAGE_MS = 1_500;              // so oft nach neuen Fragen des Programms sehen
@@ -71,7 +72,58 @@ let frageId: string | null = null;      // in panda-data gemeldete Frage
 let frageBusy = false;
 
 type Init = { method?: string; body?: string; headers?: Record<string, string> };
-type Ergebnis = { state: string; message?: string };
+type Ergebnis = { state: string; message?: string; objects?: any[]; zeit?: string };
+
+function pythonWerkzeug(name: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(KAMERA_PY, [path.join(PANDA_DIR, 'v2', 'werkzeuge', name), ...args],
+      { cwd: path.join(PANDA_DIR, 'v2'), timeout: 15_000, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => err ? reject(new Error(stderr.trim().split('\n').pop() || err.message)) : resolve(stdout));
+  });
+}
+
+let statistikCache: any = null;
+let erkennungCache: any = null;
+let erkennungZeit = 0;
+let erkennungAuftrag: Promise<any> | null = null;
+async function erkennungLesen() {
+  if (erkennungCache && Date.now() - erkennungZeit < 5000) return erkennungCache;
+  if (!erkennungAuftrag) erkennungAuftrag = pythonWerkzeug('pwa_erkennung.py', []).then(text => {
+    erkennungCache = JSON.parse(text); erkennungZeit = Date.now(); return erkennungCache;
+  });
+  try { return await erkennungAuftrag; } finally { erkennungAuftrag = null; }
+}
+let statistikZeit = 0;
+let statistikAuftrag: Promise<any> | null = null;
+async function statistikLesen() {
+  if (statistikCache && Date.now() - statistikZeit < 5000) return statistikCache;
+  if (statistikAuftrag) return statistikAuftrag;
+  statistikAuftrag = (async () => {
+    const ordner = path.join(PANDA_DIR, 'v2', 'logs', 'laeufe');
+    let namen: string[] = [];
+    try { namen = await fs.promises.readdir(ordner); } catch (e: any) { if (e.code !== 'ENOENT') throw e; }
+    const laeufe: any[] = [];
+    let unlesbar = 0;
+    for (const name of namen.filter(n => /^[a-f0-9]{32}\.json$/.test(n))) {
+      try {
+        const lauf = JSON.parse(await fs.promises.readFile(path.join(ordner, name), 'utf8'));
+        if (!lauf.id || !Array.isArray(lauf.objekte) || !Array.isArray(lauf.fehler)) throw new Error('Format');
+        laeufe.push(lauf);
+      } catch { unlesbar++; }
+    }
+    const alt: any[] = [];
+    try {
+      const text = await fs.promises.readFile(path.join(PANDA_DIR, 'v2', 'logs', 'abbrueche.jsonl'), 'utf8');
+      for (const zeile of text.split('\n').filter(Boolean)) {
+        try { alt.push(JSON.parse(zeile)); } catch { unlesbar++; }
+      }
+    } catch (e: any) { if (e.code !== 'ENOENT') throw e; }
+    statistikCache = auswerten(laeufe, alt, unlesbar);
+    statistikZeit = Date.now();
+    return statistikCache;
+  })();
+  try { return await statistikAuftrag; } finally { statistikAuftrag = null; }
+}
 
 function log(msg: string) {
   out.appendLine(`${new Date().toISOString()}  ${msg}`);
@@ -286,6 +338,8 @@ function zustandDirekt() {
     dryRun: DRY_RUN,
     letzterLauf,
     frage,
+    objectsZeit: lastObjectsJson ? JSON.parse(lastObjectsJson).zeit : null,
+    dashboardVersion: 1,
     zeit: new Date().toISOString(),
   };
 }
@@ -328,8 +382,25 @@ function proxyStarten() {
       jsonAntwort(res, 200, zustandDirekt());
       return;
     }
+    if (url.pathname === '/objekte' && req.method === 'GET') {
+      jsonAntwort(res, 200, lastObjectsJson ? JSON.parse(lastObjectsJson) : { objects: [], zeit: null });
+      return;
+    }
+    if (url.pathname === '/erkennung' && req.method === 'GET') {
+      try { jsonAntwort(res, 200, await erkennungLesen()); }
+      catch { jsonAntwort(res, 500, { message: 'Objektwissen nicht lesbar' }); }
+      return;
+    }
+    if (url.pathname === '/statistik' && req.method === 'GET') {
+      try { jsonAntwort(res, 200, await statistikLesen()); }
+      catch { jsonAntwort(res, 500, { message: 'Laufprotokolle nicht lesbar' }); }
+      return;
+    }
     if (url.pathname === '/frage.jpg' && req.method === 'GET') {
       try {
+        if (frageLesen()?.id !== url.searchParams.get('id')) {
+          res.writeHead(409, CORS); res.end(); return;
+        }
         const bild = fs.readFileSync(path.join(FERN_DIR, 'anfrage.jpg'));
         res.writeHead(200, { ...CORS, 'Content-Type': 'image/jpeg' });
         res.end(bild);
@@ -482,7 +553,7 @@ function runInTerminal(command: string) {
 }
 
 async function aktionStart(cmd: any): Promise<Ergebnis> {
-  if (await programmLaeuft()) return { state: 'error', message: 'Programm läuft bereits' };
+  if (startZeit || await programmLaeuft()) return { state: 'error', message: 'Programm läuft oder startet bereits' };
   let objekt: string | null = null;
   if (cmd.objekt !== undefined && cmd.objekt !== null && cmd.objekt !== '') {
     objekt = String(cmd.objekt);
@@ -528,10 +599,16 @@ async function aktionErkennen(): Promise<Ergebnis> {
   const objekte = [...zaehler.entries()]
     .map(([name, e]) => ({ name, anzahl: e.anzahl, konfidenz: e.konfidenz }))
     .sort((a, b) => b.konfidenz - a.konfidenz || a.name.localeCompare(b.name));
-  const json = JSON.stringify({ objects: objekte, zeit: new Date().toISOString() });
-  await putFile('objects.json', json, 'objects');
+  let details: any[] = objekte.map(o => ({ ...o, quelle: 'yolo' }));
+  try {
+    details = JSON.parse(await pythonWerkzeug('pwa_vorschau.py', [path.join(KAMERA_DIR, 'aufnahmen', 'letzte_erkennung.json')]));
+  } catch (e) { log(`Objektvorschau fehlt: ${String(e)}`); }
+  const zeit = new Date().toISOString();
+  const json = JSON.stringify({ objects: details, zeit });
   lastObjectsJson = json;
-  return { state: 'done', message: `${objekte.length} Objektart(en) erkannt` };
+  // Direkte Antwort wartet nicht auf einen GitHub-Commit.
+  void putFile('objects.json', json, 'objects').catch(e => log(`Objekte synchronisieren: ${String(e)}`));
+  return { state: 'done', message: `${details.length} Objekt(e) erkannt`, objects: details, zeit };
 }
 
 function frageLesen(): any | null {
@@ -560,6 +637,10 @@ function aktionAntwort(cmd: any): Ergebnis {
       .filter((n: number) => nummern.has(n));
     if (!auswahl.length) return { state: 'error', message: 'Kein Objekt gewählt' };
     daten.auswahl = auswahl;
+    if (cmd.bereich !== undefined && cmd.bereich !== null) {
+      if (!frage.ablage_waehlbar) return { state: 'error', message: 'Keine gemessene Ablage vorhanden' };
+      daten.bereich = bereichPruefen(cmd.bereich);
+    }
   }
   const ziel = path.join(FERN_DIR, 'antwort.json');
   fs.writeFileSync(ziel + '.tmp', JSON.stringify(daten));
@@ -613,6 +694,15 @@ async function runAction(cmd: any): Promise<Ergebnis> {
   if (action === 'start') return aktionStart(cmd);
   if (action === 'erkennen') return aktionErkennen();
   if (action === 'antwort') return aktionAntwort(cmd);
+  if (action === 'objekt_anlegen') {
+    if (await programmLaeuft() || startZeit) return { state: 'error', message: 'Objekte nur im Leerlauf hinzufügen' };
+    const name = String(cmd.name || '').trim();
+    const beschreibung = String(cmd.beschreibung || '').trim();
+    if (!OBJEKT_RE.test(name) || !beschreibung || beschreibung.length > 500) return { state: 'error', message: 'Name oder Beschreibung ungültig' };
+    await pythonWerkzeug('pwa_objekt.py', [name, beschreibung]);
+    erkennungZeit = 0;
+    return { state: 'done', message: 'Objektbeschreibung gespeichert. Für die Erkennung ist noch Training nötig.' };
+  }
   return { state: 'error', message: 'Unbekannte Aktion' };
 }
 

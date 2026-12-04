@@ -104,7 +104,24 @@ async function getFile(p: string): Promise<{ sha: string; text: string } | null>
   return { sha: d.sha, text: Buffer.from(d.content, 'base64').toString('utf8') };
 }
 
-async function putFile(p: string, text: string, message: string) {
+// Schreibvorgänge nacheinander: zwei gleichzeitige Commits lehnt GitHub mit 409 ab
+let schreibKette: Promise<unknown> = Promise.resolve();
+
+function putFile(p: string, text: string, message: string): Promise<void> {
+  const lauf = schreibKette.then(async () => {
+    try {
+      await putFileEinmal(p, text, message);
+    } catch (e) {
+      if (!String(e).includes('GitHub 409')) throw e;
+      await warte(1000);
+      await putFileEinmal(p, text, message);   // einmal mit neuem Stand wiederholen
+    }
+  });
+  schreibKette = lauf.catch(() => undefined);
+  return lauf;
+}
+
+async function putFileEinmal(p: string, text: string, message: string) {
   const existing = await getFile(p);
   const r = await gh(p, {
     method: 'PUT',

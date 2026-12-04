@@ -88,6 +88,9 @@
     .actions #btn-start { flex: 1; min-height: 120px; }
     .auswahl { margin: 0; text-align: center; font-size: .9rem; color: #c3ccd8; word-break: break-word; }
     .status { border-top: 1px solid #3f4a5a; background: var(--card-footer); padding: 14px; text-align: center; font-size: .95rem; }
+    .lauf { margin-top: 8px; font-size: .85rem; text-align: left; padding: 8px 10px; border-radius: 4px; background: #283241; word-break: break-word; }
+    .lauf.fehler { background: #4a2326; border-left: 3px solid #e5534b; }
+    .lauf[hidden] { display: none; }
     .dot { display: inline-block; width: 10px; height: 10px; background: #8b97a8; border-radius: 50%; margin-left: 4px; vertical-align: middle; }
 
     dialog { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 20px; width: min(92vw, 420px); }
@@ -164,6 +167,7 @@
       </div>
       <div class="status">
         Systemstatus: <span id="status-text">…</span> <span class="dot" id="status-dot"></span>
+        <div class="lauf" id="lauf" hidden></div>
       </div>
     </div>
   </main>
@@ -549,6 +553,15 @@
         else setStatus('Laptop offline', 'err');
       }
       setCamera(status && status.kamera, online);
+      const lauf = $('lauf');
+      const ll = status && status.letzterLauf;
+      if (ll && ll.meldung && !/läuft/i.test(String(status.state))) {
+        lauf.hidden = false;
+        lauf.className = 'lauf' + (ll.fehler ? ' fehler' : '');
+        lauf.textContent = 'Letzter Lauf' + (ll.zeit ? ' (' + ll.zeit.slice(11, 16) + ' Uhr)' : '') + ': ' + ll.meldung;
+      } else {
+        lauf.hidden = true;
+      }
       // Programm gestartet/beendet: der Videostrom wechselt die Quelle -> neu verbinden
       const state = status ? String(status.state) : '';
       programmLaeuft = online && /läuft/i.test(state);

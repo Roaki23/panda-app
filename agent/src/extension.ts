@@ -17,6 +17,7 @@ const KAMERA_PY = path.join(KAMERA_DIR, 'venv', 'bin', 'python');
 const CLOUDFLARED = path.join(os.homedir(), '.local', 'bin', 'cloudflared');
 // Austausch mit dem Programm (Version 2, fernsteuerung.py): Fragen, Übersicht, Ablageplan
 const FERN_DIR = path.join(os.homedir(), '.cache', 'ki-arm', 'fern');
+const PROGRAMM_LOG = path.join(PANDA_DIR, 'v2', 'logs', 'panda.log');
 
 // true: Roboter fährt nicht (--dry-run). Erst auf false setzen, wenn alles getestet ist
 // und jemand mit Not-Halt am Roboter steht.
@@ -60,6 +61,7 @@ let tunnelLetzterStart = 0;
 let proxy: http.Server | null = null;
 let sperreBis = 0;
 let programmLief = false;
+let letzterLauf: { zeit: string; meldung: string; fehler: boolean } | null = null;
 let beendet = false;
 // Fernsteuerung: aktuelle Frage des Programms
 let frageId: string | null = null;      // in panda-data gemeldete Frage
@@ -328,6 +330,30 @@ function tunnelStarten() {
   });
 }
 
+// Letzte aussagekräftige Zeile aus dem Programm-Log (Abbruchgrund oder letzte Meldung)
+function laufErgebnis(): { zeit: string; meldung: string; fehler: boolean } | null {
+  try {
+    const fd = fs.openSync(PROGRAMM_LOG, 'r');
+    const groesse = fs.fstatSync(fd).size;
+    const n = Math.min(groesse, 16_000);
+    const puffer = Buffer.alloc(n);
+    fs.readSync(fd, puffer, 0, n, groesse - n);
+    fs.closeSync(fd);
+    const zeilen = puffer.toString('utf8').split('\n').map((z) => z.trim()).filter(Boolean);
+    const fehler = [...zeilen].reverse().find((z) => / (ERROR|CRITICAL): /.test(z));
+    const zeile = fehler ?? zeilen[zeilen.length - 1];
+    if (!zeile) return null;
+    const m = zeile.match(/^(\S+ \S+?)(?:,\d+)? \S+ (\w+): (.*)$/);
+    return {
+      zeit: m ? m[1] : '',
+      meldung: (m ? m[3] : zeile).slice(0, 300),
+      fehler: !!fehler,
+    };
+  } catch {
+    return null;
+  }
+}
+
 // ---------- Aktionen ----------
 
 function startBefehl(objekt: string | null): string {
@@ -522,6 +548,7 @@ async function heartbeat(laeuft: boolean) {
       lastSeen: new Date().toISOString(),
       dryRun: DRY_RUN,
       kamera: tunnelUrl ? { url: tunnelUrl, key: KAMERA_KEY } : null,
+      letzterLauf,
     }),
     'heartbeat'
   );
@@ -533,6 +560,10 @@ async function kameraPflegen(): Promise<boolean> {
   if (laeuft !== programmLief) {
     programmLief = laeuft;
     lastBeat = 0; // Status sofort melden
+    if (!laeuft) {
+      letzterLauf = laufErgebnis();
+      if (letzterLauf) log(`Programm beendet: ${letzterLauf.meldung}`);
+    }
     log(laeuft ? 'Programm läuft' : 'Programm beendet');
   }
   // Programm weg (z. B. abgestürzt), aber Frage liegt noch: aufräumen

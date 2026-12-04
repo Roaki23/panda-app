@@ -264,30 +264,113 @@ function vorschauAuftrag(auftrag: object, timeoutMs: number): Promise<any> {
 
 // ---------- Geschützter Zugang zum Live-Bild + Cloudflare-Tunnel ----------
 
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+  'Cache-Control': 'no-store',
+};
+
+function jsonAntwort(res: http.ServerResponse, code: number, daten: unknown) {
+  res.writeHead(code, { ...CORS, 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(daten));
+}
+
+// Zustand für die PWA (direkt über den Tunnel, ohne GitHub)
+function zustandDirekt() {
+  const frage = frageLesen();
+  if (frage) delete frage.bild_b64;
+  return {
+    state: programmLief ? 'Programm läuft' : startZeit ? 'Programm startet …' : 'Bereit',
+    programmLaeuft: programmLief || !!startZeit,
+    dryRun: DRY_RUN,
+    letzterLauf,
+    frage,
+    zeit: new Date().toISOString(),
+  };
+}
+
+function bodyLesen(req: http.IncomingMessage): Promise<string> {
+  return new Promise((res, rej) => {
+    let daten = '';
+    req.on('data', (d: Buffer) => {
+      daten += d.toString('utf8');
+      if (daten.length > 20_000) {
+        rej(new Error('zu groß'));
+        req.destroy();
+      }
+    });
+    req.on('end', () => res(daten));
+    req.on('error', rej);
+  });
+}
+
+// Ein Zugang über den Tunnel, geschützt mit KAMERA_KEY:
+//   GET  /stream, /bild.jpg    Live-Bild (vom Kameradienst durchgereicht)
+//   GET  /zustand              Status, letzte Meldung, offene Frage des Programms
+//   GET  /frage.jpg            Bild zur offenen Frage (Übersicht, Ablageplan)
+//   POST /befehl               {"action": "start" | "erkennen" | "antwort", ...} -> Ergebnis
 function proxyStarten() {
   if (proxy) return;
-  proxy = http.createServer((req, res) => {
+  proxy = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
-    if (url.searchParams.get('key') !== KAMERA_KEY || !['/stream', '/bild.jpg'].includes(url.pathname)) {
-      res.writeHead(403);
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, CORS);
+      res.end();
+      return;
+    }
+    if (url.searchParams.get('key') !== KAMERA_KEY) {
+      res.writeHead(403, CORS);
+      res.end();
+      return;
+    }
+    if (url.pathname === '/zustand' && req.method === 'GET') {
+      jsonAntwort(res, 200, zustandDirekt());
+      return;
+    }
+    if (url.pathname === '/frage.jpg' && req.method === 'GET') {
+      try {
+        const bild = fs.readFileSync(path.join(FERN_DIR, 'anfrage.jpg'));
+        res.writeHead(200, { ...CORS, 'Content-Type': 'image/jpeg' });
+        res.end(bild);
+      } catch {
+        res.writeHead(404, CORS);
+        res.end();
+      }
+      return;
+    }
+    if (url.pathname === '/befehl' && req.method === 'POST') {
+      let ergebnis: Ergebnis;
+      try {
+        const cmd = JSON.parse(await bodyLesen(req));
+        ergebnis = await aktionSeriell(cmd);
+        log(`Direkt-Befehl ${String(cmd.action)}: ${ergebnis.state}${ergebnis.message ? ' – ' + ergebnis.message : ''}`);
+      } catch (e) {
+        ergebnis = { state: 'error', message: String(e instanceof Error ? e.message : e) };
+      }
+      lastBeat = 0; // Status auch auf GitHub bald aktualisieren
+      jsonAntwort(res, 200, ergebnis);
+      return;
+    }
+    if (!['/stream', '/bild.jpg'].includes(url.pathname) || req.method !== 'GET') {
+      res.writeHead(404, CORS);
       res.end();
       return;
     }
     const up = http.get({ host: '127.0.0.1', port: KAMERA_PORT, path: url.pathname }, (r) => {
       res.writeHead(r.statusCode ?? 502, {
+        ...CORS,
         'Content-Type': r.headers['content-type'] ?? 'application/octet-stream',
-        'Cache-Control': 'no-store',
-        'Access-Control-Allow-Origin': '*',
       });
       r.pipe(res);
     });
     up.on('error', () => {
-      if (!res.headersSent) res.writeHead(503);
+      if (!res.headersSent) res.writeHead(503, CORS);
       res.end();
     });
     req.on('close', () => up.destroy());
   });
-  proxy.on('error', (e) => log(`Kamera-Zugang: ${String(e)}`));
+  proxy.on('error', (e) => log(`Zugang: ${String(e)}`));
   proxy.listen(PROXY_PORT, '127.0.0.1');
 }
 
@@ -516,6 +599,14 @@ async function frageMelden() {
   }
 }
 
+// Aktionen nacheinander, egal ob sie über GitHub oder direkt über den Tunnel kommen
+let aktionKette: Promise<unknown> = Promise.resolve();
+function aktionSeriell(cmd: any): Promise<Ergebnis> {
+  const lauf = aktionKette.then(() => runAction(cmd));
+  aktionKette = lauf.catch(() => undefined);
+  return lauf;
+}
+
 async function runAction(cmd: any): Promise<Ergebnis> {
   const action = String(cmd.action);
   if (!ALLOWED_ACTIONS.includes(action)) return { state: 'error', message: 'Aktion nicht erlaubt' };
@@ -548,7 +639,7 @@ async function pollCommands() {
       if (!(age <= MAX_COMMAND_AGE_MS)) {
         result = { state: 'expired', message: 'Befehl war zu alt und wurde nicht ausgeführt' };
       } else {
-        result = await runAction(cmd);
+        result = await aktionSeriell(cmd);
       }
     } catch (e) {
       result = { state: 'error', message: String(e instanceof Error ? e.message : e) };

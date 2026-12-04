@@ -405,9 +405,9 @@
     return b;
   }
   function fernBild(frage) {
-    if (!frage.bild_b64) return null;
+    if (!frage.bild_url && !frage.bild_b64) return null;
     const img = el('img');
-    img.src = 'data:image/jpeg;base64,' + frage.bild_b64;
+    img.src = frage.bild_url || ('data:image/jpeg;base64,' + frage.bild_b64);
     img.alt = 'Bild vom Roboter';
     img.onclick = () => img.classList.toggle('gross');
     return img;
@@ -492,10 +492,9 @@
     fernSendet = true;
     const id = fernId;
     $('fern-knoepfe').querySelectorAll('button').forEach((b) => (b.disabled = true));
-    $('fern-status').textContent = 'Antwort wird gesendet … (bis zu 15 s)';
+    $('fern-status').textContent = direktOk ? 'Antwort wird gesendet …' : 'Antwort wird gesendet … (über GitHub, bis zu 15 s)';
     try {
-      const cid = await sendCommand('antwort', { id: id, antwort: antwort, auswahl: auswahl || [] });
-      const result = await waitForResult(cid);
+      const result = await befehl('antwort', { id: id, antwort: antwort, auswahl: auswahl || [] });
       if (result && result.state === 'done') {
         if (fernId === id) { fernDlg.close(); }
         setStatus('Antwort übergeben', 'ok');
@@ -511,23 +510,94 @@
     }
   }
 
+  function frageAnwenden(frage) {
+    const id = frage && frage.id ? String(frage.id) : null;
+    if (id === fernId || fernSendet) return;
+    fernId = id;
+    if (id) {
+      fernZeigen(frage);
+      if (navigator.vibrate) navigator.vibrate(200);
+    } else if (fernDlg.open) {
+      fernDlg.close();
+    }
+  }
   async function fernPruefen() {
-    if (!hasCfg() || fernSendet) return;
+    if (!hasCfg() || fernSendet || direktOk) return;   // direkt verbunden: kommt über /zustand
     try {
-      const frage = await readJson('anfrage.json');
-      const id = frage && frage.id ? String(frage.id) : null;
-      if (id === fernId) return;
-      fernId = id;
-      if (id) {
-        fernZeigen(frage);
-        if (navigator.vibrate) navigator.vibrate(200);
-      } else if (fernDlg.open) {
-        fernDlg.close();
-      }
+      frageAnwenden(await readJson('anfrage.json'));
     } catch (e) { /* nächster Versuch */ }
   }
-  // Während das Programm läuft alle 3 s nach Fragen sehen, sonst mit dem normalen Aktualisieren
+  // Über GitHub (Notweg): während das Programm läuft alle 3 s nach Fragen sehen
   setInterval(() => { if (programmLaeuft || fernId) fernPruefen(); }, 3000);
+
+  // ---------- Direkte Verbindung zum Laptop (Tunnel) ----------
+  let direkt = null;          // {url, key} aus status.json
+  let direktOk = false;       // letzte direkte Anfrage hat geklappt
+  async function direktFetch(pfad, optionen, ms) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), ms);
+    try {
+      const r = await fetch(direkt.url + pfad + (pfad.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(direkt.key),
+        Object.assign({ cache: 'no-store', signal: ctrl.signal }, optionen || {}));
+      if (!r.ok) throw new Error('Laptop ' + r.status);
+      return r;
+    } finally {
+      clearTimeout(t);
+    }
+  }
+  // Befehl senden: direkt über den Tunnel, sonst über GitHub
+  async function befehl(action, extra) {
+    if (direkt) {
+      try {
+        // text/plain: einfache Anfrage ohne Vorab-Prüfung (schneller)
+        const r = await direktFetch('/befehl', {
+          method: 'POST', headers: { 'Content-Type': 'text/plain' },
+          body: JSON.stringify(Object.assign({ action: action }, extra || {})),
+        }, 70000);
+        direktOk = true;
+        return await r.json();
+      } catch (e) {
+        direktOk = false;   // weiter über GitHub
+      }
+    }
+    setStatus('Befehl über GitHub …', 'warn');
+    const id = await sendCommand(action, extra);
+    return await waitForResult(id);
+  }
+  function zeigeLauf(ll, laeuft) {
+    const lauf = $('lauf');
+    if (ll && ll.meldung && !laeuft) {
+      lauf.hidden = false;
+      lauf.className = 'lauf' + (ll.fehler ? ' fehler' : '');
+      lauf.textContent = 'Letzter Lauf' + (ll.zeit ? ' (' + ll.zeit.slice(11, 16) + ' Uhr)' : '') + ': ' + ll.meldung;
+    } else {
+      lauf.hidden = true;
+    }
+  }
+  let zustandLaeuft = false;
+  async function zustandDirekt() {
+    if (!direkt || zustandLaeuft) return;
+    zustandLaeuft = true;
+    try {
+      const z = await (await direktFetch('/zustand', null, 4000)).json();
+      direktOk = true;
+      dryRun = z.dryRun !== false;
+      if (!busy) setStatus(z.state + (z.dryRun ? ' (Testmodus)' : ''), 'ok');
+      const vorher = programmLaeuft;
+      programmLaeuft = !!z.programmLaeuft;
+      if (vorher !== programmLaeuft) reconnectCamera();
+      zeigeLauf(z.letzterLauf, programmLaeuft);
+      if (z.frage && z.frage.bild) {
+        z.frage.bild_url = direkt.url + '/frage.jpg?id=' + encodeURIComponent(z.frage.id) + '&key=' + encodeURIComponent(direkt.key);
+      }
+      frageAnwenden(z.frage);
+    } catch (e) {
+      direktOk = false;
+    } finally {
+      zustandLaeuft = false;
+    }
+  }
+  setInterval(zustandDirekt, 1000);
   fernDlg.addEventListener('cancel', (e) => e.preventDefault());   // Esc schließt nicht aus Versehen
 
   // ---------- Ablauf ----------
@@ -548,26 +618,25 @@
       } else {
         const age = Date.now() - new Date(status.lastSeen).getTime();
         online = age < 180000;
-        dryRun = status.dryRun !== false;
-        if (online) setStatus((status.state || 'Bereit') + (status.dryRun ? ' (Testmodus)' : ''), 'ok');
-        else setStatus('Laptop offline', 'err');
+        if (!direktOk) {
+          dryRun = status.dryRun !== false;
+          if (online) setStatus((status.state || 'Bereit') + (status.dryRun ? ' (Testmodus)' : ''), 'ok');
+          else setStatus('Laptop offline', 'err');
+        }
       }
+      direkt = online && status.kamera && status.kamera.url ? status.kamera : null;
+      if (!direkt) direktOk = false;
       setCamera(status && status.kamera, online);
-      const lauf = $('lauf');
-      const ll = status && status.letzterLauf;
-      if (ll && ll.meldung && !/läuft/i.test(String(status.state))) {
-        lauf.hidden = false;
-        lauf.className = 'lauf' + (ll.fehler ? ' fehler' : '');
-        lauf.textContent = 'Letzter Lauf' + (ll.zeit ? ' (' + ll.zeit.slice(11, 16) + ' Uhr)' : '') + ': ' + ll.meldung;
-      } else {
-        lauf.hidden = true;
+      if (!direktOk) {
+        // Notweg über GitHub: Status, letzter Lauf und Fragen von dort
+        const state = status ? String(status.state) : '';
+        zeigeLauf(status && status.letzterLauf, /läuft/i.test(state));
+        programmLaeuft = online && /läuft/i.test(state);
+        fernPruefen();
+        if (lastState && state !== lastState) reconnectCamera();
+        lastState = state;
+        zustandDirekt();   // gleich die direkte Verbindung versuchen
       }
-      // Programm gestartet/beendet: der Videostrom wechselt die Quelle -> neu verbinden
-      const state = status ? String(status.state) : '';
-      programmLaeuft = online && /läuft/i.test(state);
-      fernPruefen();
-      if (lastState && state !== lastState) reconnectCamera();
-      lastState = state;
       const obj = await readJson('objects.json');
       const list = obj && Array.isArray(obj.objects)
         ? obj.objects.map((o) => (typeof o === 'string' ? { name: o } : o))
@@ -585,9 +654,7 @@
     setButtons(true);
     try {
       setStatus('Befehl wird gesendet …', 'warn');
-      const id = await sendCommand(action, extra);
-      setStatus('Warte auf Laptop …', 'warn');
-      const result = await waitForResult(id);
+      const result = await befehl(action, extra);
       if (!result) setStatus('Keine Antwort vom Laptop', 'err');
       else if (result.state === 'done') setStatus(result.message || doneText, 'ok');
       else setStatus(result.message || 'Fehler', 'err');
@@ -596,7 +663,7 @@
     } finally {
       busy = false;
       setButtons(false);
-      setTimeout(refresh, 4000);
+      setTimeout(refresh, direktOk ? 1500 : 4000);
     }
   }
 

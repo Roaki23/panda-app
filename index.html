@@ -11,6 +11,8 @@
 <link rel="stylesheet" href="dashboard.css">
 <script src="statistik.js" defer>
 </script>
+<script src="live.js" defer>
+</script>
 <script src="app.js" defer>
 </script>
 <title>Panda · Leitstand</title>
@@ -61,12 +63,17 @@
 <p class="eyebrow">ARBEITSRAUM</p>
 <h2 id="live-title">Live-Kamera</h2>
 </div>
-<button id="kamera-neu" class="quiet">Neu verbinden</button>
+<div class="kamera-knoepfe">
+<button id="kamera-gross" class="quiet" type="button" aria-pressed="false">Groß</button>
+<button id="kamera-neu" class="quiet" type="button">Neu verbinden</button>
+</div>
 </div>
 <div class="camera">
 <div class="feed" id="cam-text">Kamera wird verbunden …</div>
+<canvas id="cam-bild" role="img" aria-label="Livebild der RealSense-Kamera" hidden></canvas>
 <img id="cam-img" alt="Livebild der RealSense-Kamera" hidden>
 <span class="live" id="cam-live" hidden>LIVE</span>
+<span class="cam-hinweis" id="cam-hinweis" role="status" hidden></span>
 </div>
 <div class="camera-footer">
 <span>Intel RealSense D435i</span>
@@ -158,6 +165,7 @@
 <option value="test">Testläufe</option>
 </select>
 <button id="statistik-neu" class="secondary">Aktualisieren</button>
+<button id="lernstand-auf" class="primary" type="button">Lernstand &amp; Datenbank</button>
 </div>
 </div>
 <div class="metrics">
@@ -284,6 +292,22 @@
 <button id="neu-speichern" class="primary">Objekt speichern</button>
 </div>
 </form>
+</dialog>
+<dialog id="lernstand" aria-labelledby="lernstand-titel">
+<div class="lern-kopf">
+<div>
+<p class="eyebrow">DATENBANK &amp; LERNEN</p>
+<h2 id="lernstand-titel">Wirkt das Lernen?</h2>
+<p class="muted" id="lern-stand" role="status">Wird geladen …</p>
+</div>
+<div class="lern-knoepfe">
+<button id="lern-neu" class="secondary" type="button">Aktualisieren</button>
+<button id="lern-zu" class="primary" type="button">Schließen</button>
+</div>
+</div>
+<div id="lern-inhalt">
+<p class="empty">Noch keine Daten.</p>
+</div>
 </dialog>
 <dialog id="fern">
 <h2 id="fern-titel">Frage vom Roboter</h2>

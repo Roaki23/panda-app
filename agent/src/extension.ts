@@ -100,6 +100,18 @@ async function erkennungLesen() {
   });
   try { return await erkennungAuftrag; } finally { erkennungAuftrag = null; }
 }
+// Lernstand (Datenbank, Erkennung je Lauf, Ablage-Genauigkeit, Greifen): werkzeuge/pwa_lernstand.py,
+// öffnet die Datenbank nur lesend. Kurz zwischenspeichern, damit mehrfaches Öffnen nicht jedes Mal rechnet.
+let lernstandCache: any = null;
+let lernstandZeit = 0;
+let lernstandAuftrag: Promise<any> | null = null;
+async function lernstandLesen() {
+  if (lernstandCache && Date.now() - lernstandZeit < 10_000) return lernstandCache;
+  if (!lernstandAuftrag) lernstandAuftrag = pythonWerkzeug('pwa_lernstand.py', []).then(text => {
+    lernstandCache = JSON.parse(text); lernstandZeit = Date.now(); return lernstandCache;
+  });
+  try { return await lernstandAuftrag; } finally { lernstandAuftrag = null; }
+}
 let statistikZeit = 0;
 let statistikAuftrag: Promise<any> | null = null;
 async function statistikLesen() {
@@ -238,7 +250,9 @@ function programmLaeuft(): Promise<boolean> {
 
 function vorschauStarten() {
   if (vorschau || beendet) return;
-  if (Date.now() - vorschauLetzterStart < 60_000) return; // nach Fehlern nicht ständig neu
+  // nach Fehlern nicht ständig neu, aber auch nicht eine Minute ohne Live-Bild (z. B. Kamera nach
+  // Programmende noch kurz belegt)
+  if (Date.now() - vorschauLetzterStart < 20_000) return;
   if (!fs.existsSync(KAMERA_PY)) {
     log(`Kamera: ${KAMERA_PY} fehlt`);
     vorschauLetzterStart = Date.now();
@@ -390,6 +404,7 @@ function bodyLesen(req: http.IncomingMessage): Promise<string> {
 //   GET  /frage.jpg            Bild zur offenen Frage (Übersicht, Ablageplan)
 //   POST /befehl               {"action": "start" | "erkennen" | "antwort" | "aufgabe", ...} -> Ergebnis
 //   GET  /bericht              HTML-Bericht des letzten Laufs (mit Fotos: nur hier, nie über GitHub)
+//   GET  /lernstand            Kennzahlen: Wirkt das Lernen? (Datenbank nur lesend, werkzeuge/pwa_lernstand.py)
 function proxyStarten() {
   if (proxy) return;
   proxy = http.createServer(async (req, res) => {
@@ -420,6 +435,14 @@ function proxyStarten() {
     if (url.pathname === '/statistik' && req.method === 'GET') {
       try { jsonAntwort(res, 200, await statistikLesen()); }
       catch { jsonAntwort(res, 500, { message: 'Laufprotokolle nicht lesbar' }); }
+      return;
+    }
+    if (url.pathname === '/lernstand' && req.method === 'GET') {
+      try { jsonAntwort(res, 200, await lernstandLesen()); }
+      catch (e) {
+        log(`Lernstand: ${String(e)}`);
+        jsonAntwort(res, 500, { message: 'Lernstand nicht lesbar (werkzeuge/pwa_lernstand.py vorhanden? git pull?)' });
+      }
       return;
     }
     if (url.pathname === '/frage.jpg' && req.method === 'GET') {
@@ -469,14 +492,26 @@ function proxyStarten() {
       res.writeHead(r.statusCode ?? 502, {
         ...CORS,
         'Content-Type': r.headers['content-type'] ?? 'application/octet-stream',
+        'Cache-Control': 'no-cache, no-store',   // Live-Bild nie zwischenspeichern/puffern
+        'X-Accel-Buffering': 'no',
       });
+      res.socket?.setNoDelay(true);
       r.pipe(res);
+      // Kameradienst weg (Programmstart/-ende, Absturz): Verbindung zur PWA sofort beenden, damit
+      // sie gleich neu verbindet. Ohne das bleibt sie offen und das Bild steht still.
+      const abgerissen = () => { if (!res.writableEnded) res.destroy(); };
+      r.on('aborted', abgerissen);
+      r.on('error', abgerissen);
     });
+    // Kommt vom Kameradienst einige Sekunden nichts (hängt, startet gerade), abbrechen statt ewig
+    // warten. Der Strom liefert bis 30 Bilder/s, 8 s ohne ein Byte heißt: eingefroren.
+    up.setTimeout(8_000, () => up.destroy(new Error('Kameradienst antwortet nicht')));
     up.on('error', () => {
       if (!res.headersSent) res.writeHead(503, CORS);
-      res.end();
+      if (!res.writableEnded) res.end();
     });
-    req.on('close', () => up.destroy());
+    // res statt req: 'close' der Anfrage kommt je nach Node-Version schon nach dem Lesen der Anfrage
+    res.on('close', () => up.destroy());
   });
   proxy.on('error', (e) => log(`Zugang: ${String(e)}`));
   proxy.listen(PROXY_PORT, '127.0.0.1');
@@ -1012,8 +1047,10 @@ async function kameraPflegen(): Promise<boolean> {
       lastBeat = 0;
     }
   }
-  // Programm weg (z. B. abgestürzt), aber Frage liegt noch: aufräumen
-  if (!laeuft && Date.now() > sperreBis && frageLesen()) {
+  // Programm weg (z. B. abgestürzt), aber Frage liegt noch: aufräumen. Nicht, solange das vom Agent
+  // gestartete Skript im Terminal „Panda“ noch läuft: dann wartet das Programm noch auf die Antwort
+  // (die Prozesssuche kann es kurz übersehen) – sonst verschwände eine offene Auswahl in der PWA.
+  if (!laeuft && Date.now() > sperreBis && frageLesen() && !terminalBelegt()) {
     fs.rmSync(path.join(FERN_DIR, 'anfrage.json'), { force: true });
     fs.rmSync(path.join(FERN_DIR, 'anfrage.jpg'), { force: true });
   }

@@ -151,25 +151,116 @@
   }
 
   // ---------- Kamera ----------
+  // Normalfall: Die Seite liest den MJPEG-Strom selbst (fetch) und zeichnet jedes Bild in #cam-bild.
+  // So weiß sie, wann das letzte Bild kam: Steht der Strom (Tunnel, Programmstart, Kameradienst neu),
+  // wird automatisch neu verbunden, und bis dahin bleibt das letzte Bild sichtbar statt einer leeren
+  // Fläche. Notweg für alte Browser ohne Stromlesen: wie bisher <img src="/stream">.
   const camImg = $('cam-img');
+  const camBild = $('cam-bild');
   const camText = $('cam-text');
   const camLive = $('cam-live');
+  const camHinweis = $('cam-hinweis');
+  const STROM_SELBST = typeof ReadableStream !== 'undefined' && typeof createImageBitmap === 'function' &&
+    typeof Response !== 'undefined' && 'body' in Response.prototype && typeof PandaLive !== 'undefined';
+  const BILD_STOCKT_MS = 2000;   // so lange ohne neues Bild: Hinweis „stockt“ (Bild bleibt stehen)
+  const BILD_STILL_MS = 5000;    // so lange ohne neues Bild: eingefroren -> neu verbinden
+  const ERSTES_BILD_MS = 12000;  // Verbindungsaufbau bis zum ersten Bild (Kameradienst startet evtl. noch)
   let camSrc = '';
   let camOk = false;
+  let camHatBild = false;        // es wurde schon ein Bild gezeichnet (bleibt beim Neuverbinden stehen)
+  const live = { lauf: 0, ctrl: null, timer: null, start: 0, letztes: 0, versuch: 0, dekodiert: false, wartend: null };
   function camShow(ok, text) {
     camOk = ok;
-    camImg.hidden = !ok;
+    const bildDa = ok || (STROM_SELBST && camHatBild);
+    if (STROM_SELBST) camBild.hidden = !bildDa; else camImg.hidden = !ok;
     camLive.hidden = !ok;
     camText.textContent = text || '';
-    $('kamera-status').textContent = ok ? 'Liveübertragung aktiv' : 'Kein Livebild';
+    // Über einem stehengebliebenen Bild steht der Hinweis klein am Rand, sonst groß in der Mitte
+    camHinweis.hidden = ok || !bildDa || !text;
+    camHinweis.textContent = text || '';
+    $('kamera-status').textContent = ok ? 'Liveübertragung aktiv' : bildDa ? 'Letztes Bild – wird neu verbunden' : 'Kein Livebild';
   }
   let camErr = false;
   let lastState = '';
   camImg.onload = () => camShow(true);
   camImg.onerror = () => { camErr = true; camShow(false, 'Kamera nicht erreichbar – neuer Versuch …'); };
+
+  function liveStoppen() {
+    live.lauf++;                       // laufende Leseschleife erkennt daran, dass sie veraltet ist
+    if (live.ctrl) { live.ctrl.abort(); live.ctrl = null; }
+    clearTimeout(live.timer);
+    live.timer = null;
+  }
+  // Nach Abriss oder Stillstand: neuer Versuch mit wachsender Pause (0,5 s … 5 s)
+  function liveSpaeter(text) {
+    liveStoppen();
+    if (!camSrc) return;
+    camShow(false, text || (programmLaeuft ? 'Kamera wird vom Programm übernommen …' : 'Kamera nicht erreichbar – neuer Versuch …'));
+    const ms = PandaLive.warteZeit(live.versuch++);
+    // Mehrfach erfolglos: vielleicht neue Tunneladresse (Agent neu gestartet) – Status gleich neu lesen
+    if (live.versuch % 4 === 0) setTimeout(refresh, 0);
+    live.timer = setTimeout(liveStarten, ms);
+  }
+  async function liveStarten() {
+    liveStoppen();
+    if (!camSrc || document.hidden) return;   // unsichtbar: kein Datenverbrauch, beim Zurückkommen neu
+    const lauf = live.lauf;
+    const ctrl = new AbortController();
+    live.ctrl = ctrl;
+    live.start = Date.now();
+    live.letztes = 0;
+    try {
+      const r = await fetch(camSrc + '&t=' + Date.now(), { cache: 'no-store', signal: ctrl.signal });
+      if (!r.ok || !r.body) throw new Error('Kamera ' + r.status);
+      const leser = r.body.getReader();
+      const fuettern = PandaLive.zerleger((jpg) => { if (lauf === live.lauf) bildZeigen(jpg); });
+      for (;;) {
+        const { done, value } = await leser.read();
+        if (done || lauf !== live.lauf) break;
+        fuettern(value);
+      }
+      if (lauf === live.lauf) liveSpaeter();   // Strom vom Laptop beendet (z. B. Programmstart)
+    } catch (e) {
+      if (lauf === live.lauf) liveSpaeter();
+    }
+  }
+  // Nur das neueste Bild zeichnen: kommt eines, während das vorige noch dekodiert wird, ersetzt es
+  // das wartende. So hinkt die Anzeige nie hinterher, auch wenn das Gerät langsamer ist als 30 Bilder/s.
+  function bildZeigen(jpg) {
+    live.letztes = Date.now();
+    live.versuch = 0;
+    if (live.dekodiert) { live.wartend = jpg; return; }
+    live.dekodiert = true;
+    createImageBitmap(new Blob([jpg], { type: 'image/jpeg' })).then((bmp) => {
+      if (camBild.width !== bmp.width) camBild.width = bmp.width;
+      if (camBild.height !== bmp.height) camBild.height = bmp.height;
+      camBild.getContext('2d').drawImage(bmp, 0, 0);
+      if (bmp.close) bmp.close();
+      camHatBild = true;
+      if (!camOk) camShow(true);
+    }).catch(() => { /* einzelnes kaputtes Bild: nächstes abwarten */ }).finally(() => {
+      live.dekodiert = false;
+      const naechstes = live.wartend;
+      live.wartend = null;
+      if (naechstes) bildZeigen(naechstes);
+    });
+  }
+  // Wächter: kommen keine neuen Bilder mehr, neu verbinden (ein hängender Strom meldet keinen Fehler)
+  setInterval(() => {
+    if (!STROM_SELBST || !camSrc || document.hidden || !live.ctrl) return;
+    const jetzt = Date.now();
+    if (live.letztes ? jetzt - live.letztes > BILD_STILL_MS : jetzt - live.start > ERSTES_BILD_MS) {
+      liveSpaeter(live.letztes ? 'Bild eingefroren – wird neu verbunden …' : undefined);
+    } else if (camOk && live.letztes && jetzt - live.letztes > BILD_STOCKT_MS) {
+      camShow(false, 'Bild stockt …');
+    }
+  }, 1000);
+
   function setCamera(kamera, online) {
     if (!online || !kamera || !kamera.url) {
       camSrc = '';
+      liveStoppen();
+      camHatBild = false;
       camImg.removeAttribute('src');
       camShow(false, online ? 'Kamera-Tunnel startet …' : 'Laptop offline – kein Kamerabild');
       return;
@@ -178,23 +269,50 @@
     if (src !== camSrc) {
       camSrc = src;
       camErr = false;
+      live.versuch = 0;
       camShow(false, 'Kamera wird verbunden …');
-      camImg.src = src;
+      if (STROM_SELBST) liveStarten(); else camImg.src = src;
+    } else if (STROM_SELBST && !live.ctrl && !live.timer && !document.hidden) {
+      liveStarten();   // Sicherheitsnetz: weder Strom noch geplanter Versuch
     }
   }
-  // Abgerissenen Strom (z. B. beim Programmstart) alle 5 s neu verbinden
+  // Notweg (<img>): abgerissenen Strom (z. B. beim Programmstart) alle 5 s neu verbinden
   setInterval(() => {
-    if (!camSrc || camOk) return;
+    if (STROM_SELBST || !camSrc || camOk) return;
     if (!camErr && camImg.naturalWidth > 0) { camShow(true); return; }
     camErr = false;
     camImg.src = camSrc + '&t=' + Date.now();
   }, 5000);
-  function reconnectCamera() {
+  // sanft = bei Zustandswechseln: einen Strom, der gerade frische Bilder liefert, nicht unterbrechen
+  function reconnectCamera(sanft) {
     if (!camSrc) return;
+    if (STROM_SELBST) {
+      if (sanft === true && live.ctrl && live.letztes && Date.now() - live.letztes < 1500) return;
+      live.versuch = 0;
+      camShow(false, 'Kamera wird neu verbunden …');
+      liveStarten();
+      return;
+    }
     camErr = false;
     camShow(false, 'Kamera wird neu verbunden …');
     camImg.src = camSrc + '&t=' + Date.now();
   }
+  // Tab/App wieder sichtbar: Live-Bild und Status sofort auffrischen; unsichtbar: Strom anhalten
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { if (STROM_SELBST) liveStoppen(); return; }
+    reconnectCamera();
+    if (hasCfg()) refresh();
+  });
+  // Live-Bild groß (ganzer Bildschirm); nochmal tippen oder Esc = zurück
+  const kameraFeld = document.querySelector ? document.querySelector('.camera') : null;
+  function kameraGross(an) {
+    if (!kameraFeld) return;
+    kameraFeld.classList.toggle('vollbild', an);
+    $('kamera-gross').setAttribute('aria-pressed', String(an));
+  }
+  $('kamera-gross').onclick = () => kameraGross(!kameraFeld.classList.contains('vollbild'));
+  if (kameraFeld) kameraFeld.onclick = () => { if (kameraFeld.classList.contains('vollbild')) kameraGross(false); };
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') kameraGross(false); });
 
   // ---------- Fragen des Programms (Bestätigung, Übersicht, Ablageplan) ----------
   const fernDlg = $('fern');
@@ -202,6 +320,13 @@
   let fernWahl = [];          // Übersicht: gewählte Nummern in Reihenfolge
   let fernSendet = false;
   let programmLaeuft = false;
+  // Damit eine offene Frage offen bleibt, bis sie beantwortet ist oder das Programm sie zurückzieht:
+  let fernQuelle = '';               // woher die angezeigte Frage kam: 'direkt' oder 'github'
+  const fernErledigt = new Set();    // beantwortete Fragen – eine veraltete Kopie zeigt sie nicht nochmal
+  const fernWahlGemerkt = new Map(); // Frage -> schon gewählte Nummern (gehen beim erneuten Anzeigen nicht verloren)
+  let fernZeit = 0;                 // Zeitstempel der angezeigten Frage (vom Programm)
+  let direktWeg = 0;                 // seit wann die Direktverbindung unterbrochen ist (0 = sie steht)
+  const GITHUB_DARF_SCHLIESSEN_MS = 60000;   // erst so lange nach Abriss gilt der (langsame) GitHub-Stand
 
   function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -323,11 +448,12 @@
       renderObjects(erkannte);
       const liste = el('div', 'liste');
       inhalt.appendChild(liste);
-      fernWahl = (frage.vorwahl || []).slice();
+      fernWahl = (fernWahlGemerkt.get(String(frage.id)) || frage.vorwahl || []).slice();
       const los = knopf('Los', 'gruen', () => fernAntwort('ok', fernWahl), !fernWahl.length);
       const umschalten = (nr) => {
         const j = fernWahl.indexOf(nr);
         if (j >= 0) fernWahl.splice(j, 1); else fernWahl.push(nr);
+        fernWahlGemerkt.set(String(frage.id), fernWahl.slice());
         los.disabled = !fernWahl.length || fernSendet;
         malen();
       };
@@ -388,8 +514,15 @@
       if (antwort === 'ok' && ablageModus === 'individuell' && !fernBereich) throw new Error('Zuerst einen gültigen Ablagebereich im Bild ziehen.');
       const result = await befehl('antwort', { id: id, antwort: antwort, auswahl: auswahl || [], bereich: antwort === 'ok' ? fernBereich : null });
       if (result && result.state === 'done') {
+        fernErledigt.add(id);
+        fernWahlGemerkt.delete(id);
         if (fernId === id) { fernDlg.close(); }
         setStatus('Antwort übergeben', 'ok');
+      } else if (result && /nicht mehr offen/.test(result.message || '')) {
+        // Das Programm wartet nicht mehr auf diese Frage (beantwortet, abgelaufen, beendet): schließen
+        fernErledigt.add(id);
+        if (fernId === id) { fernDlg.close(); }
+        setStatus('Frage war nicht mehr offen', 'warn');
       } else {
         $('fern-status').textContent = 'Fehler: ' + ((result && result.message) || 'keine Antwort vom Laptop');
         $('fern-knoepfe').querySelectorAll('button').forEach((b) => (b.disabled = false));
@@ -402,10 +535,23 @@
     }
   }
 
-  function frageAnwenden(frage) {
+  // quelle: 'direkt' (Laptop über den Tunnel, gilt sofort) oder 'github' (Notweg, hinkt hinterher).
+  // Eine Frage aus der Direktverbindung schließt nur die Direktverbindung (das Programm hat sie
+  // zurückgezogen) oder die Antwort. Der GitHub-Stand ist bei kurzen Aussetzern der Direktverbindung
+  // oft noch alt (Commit dauert einige Sekunden) und hätte die Auswahl sonst geschlossen oder durch
+  // eine schon beantwortete Frage ersetzt. Erst wenn die Direktverbindung länger weg ist, zählt GitHub.
+  function frageAnwenden(frage, quelle) {
     const id = frage && frage.id ? String(frage.id) : null;
-    if (id === fernId || fernSendet) return;
+    if (id === fernId) { if (id && quelle === 'direkt') fernQuelle = 'direkt'; return; }
+    if (fernSendet || (id && fernErledigt.has(id))) return;
+    // Nur eine noch offene, direkt erhaltene Frage ist geschützt; eine neuere Frage (Zeit des
+    // Programms) darf GitHub trotzdem zeigen.
+    const neuer = id && Number(frage.zeit) > fernZeit;
+    if (quelle === 'github' && fernId && fernQuelle === 'direkt' && fernDlg.open && !fernErledigt.has(fernId) &&
+        !neuer && (!direktWeg || Date.now() - direktWeg < GITHUB_DARF_SCHLIESSEN_MS)) return;
     fernId = id;
+    fernQuelle = quelle || '';
+    fernZeit = id ? Number(frage.zeit) || 0 : 0;
     if (id) {
       fernZeigen(frage);
       if (navigator.vibrate) navigator.vibrate(200);
@@ -416,7 +562,7 @@
   async function fernPruefen() {
     if (!hasCfg() || fernSendet || direktOk) return;   // direkt verbunden: kommt über /zustand
     try {
-      frageAnwenden(await readJson('anfrage.json'));
+      frageAnwenden(await readJson('anfrage.json'), 'github');
     } catch (e) { /* nächster Versuch */ }
   }
   // Über GitHub (Notweg): während das Programm läuft alle 3 s nach Fragen sehen
@@ -447,9 +593,11 @@
           body: JSON.stringify(Object.assign({ action: action }, extra || {})),
         }, 70000);
         direktOk = true;
+        direktWeg = 0;
         return await r.json();
       } catch (e) {
         direktOk = false;
+        if (!direktWeg) direktWeg = Date.now();
         // Empfang unklar: keine automatische Wiederholung eines Bewegungsbefehls.
         throw new Error('Antwort unterbrochen. Status am Laptop prüfen; Befehl wurde nicht erneut gesendet.');
       }
@@ -481,6 +629,7 @@
       // Älterer Agent ohne Stand: wie bisher jede Sekunde
       if (z.stand) { zustandStand = z.stand; zustandWarten = 0; } else zustandStand = '';
       direktOk = true;
+      direktWeg = 0;
       dryRun = z.dryRun !== false;
       if (!busy) setStatus(z.state + (z.dryRun ? ' (Testmodus)' : ''), 'ok');
       const vorher = programmLaeuft;
@@ -493,14 +642,15 @@
         direkteErkennungZeit = obj.zeit;
         renderObjects(obj.objects || []);
       }
-      if (vorher !== programmLaeuft) reconnectCamera();
+      if (vorher !== programmLaeuft) reconnectCamera(true);
       zeigeLauf(z.letzterLauf, programmLaeuft);
       if (z.frage && z.frage.bild) {
         z.frage.bild_url = direkt.url + '/frage.jpg?id=' + encodeURIComponent(z.frage.id) + '&key=' + encodeURIComponent(direkt.key);
       }
-      frageAnwenden(z.frage);
+      frageAnwenden(z.frage, 'direkt');
     } catch (e) {
       direktOk = false;
+      if (!direktWeg) direktWeg = Date.now();
       zustandStand = '';
       zustandWarten = 2000;
       $('verbindung').textContent = 'Direktverbindung unterbrochen';
@@ -542,7 +692,7 @@
         }
       }
       direkt = online && status.kamera && status.kamera.url ? status.kamera : null;
-      if (!direkt) direktOk = false;
+      if (!direkt) { direktOk = false; if (!direktWeg) direktWeg = Date.now(); }
       setCamera(status && status.kamera, online);
       if (!direktOk) {
         // Notweg über GitHub: Status, letzter Lauf und Fragen von dort
@@ -550,7 +700,7 @@
         zeigeLauf(status && status.letzterLauf, /läuft/i.test(state));
         programmLaeuft = online && /läuft/i.test(state);
         fernPruefen();
-        if (lastState && state !== lastState) reconnectCamera();
+        if (lastState && state !== lastState) reconnectCamera(true);
         lastState = state;
         zustandDirekt();   // gleich die direkte Verbindung versuchen
       }
@@ -920,3 +1070,253 @@
   };
   setTimeout(statistikLaden, 2000);
   setInterval(()=>{if(!document.hidden)statistikLaden();},15000);
+
+  // ---------- Lernstand: Wirkt das Lernen? (eigenes Fenster) ----------
+  // Daten vom Laborrechner (/lernstand -> werkzeuge/pwa_lernstand.py, Datenbank nur lesend).
+  // Nur über die Direktverbindung: enthält Werte aus der Datenbank, die nie über GitHub gehen.
+  const lernDlg = $('lernstand');
+  let lernDaten = null, lernBusy = false;
+  const pz = (x) => (typeof x === 'number' && Number.isFinite(x)) ? Math.round(100 * x) + ' %' : '—';
+  const mmText = (x) => (typeof x === 'number' && Number.isFinite(x)) ? x.toLocaleString('de-DE', { maximumFractionDigits: 1 }) + ' mm' : '—';
+  const zahlText = (x) => (typeof x === 'number' && Number.isFinite(x)) ? x.toLocaleString('de-DE') : '—';
+  const modellKurz = (m) => String(m || '?').replace(/\.pt$/, '');
+  function laufZeit(lauf) {   // Kennung 20261209_131910 -> 09.12. 13:19
+    const m = /^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})/.exec(String(lauf || ''));
+    return m ? m[3] + '.' + m[2] + '. ' + m[4] + ':' + m[5] : String(lauf || '?');
+  }
+
+  async function lernstandLaden() {
+    if (lernBusy) return;
+    if (!direkt || !direktOk) {
+      $('lern-stand').textContent = 'Nur über die Direktverbindung zum Laborrechner – gerade nicht erreichbar.';
+      return;
+    }
+    lernBusy = true;
+    $('lern-neu').disabled = true;
+    $('lern-stand').textContent = 'Wird vom Laborrechner geladen …';
+    try {
+      lernDaten = await (await direktFetch('/lernstand', null, 25000)).json();
+      $('lern-stand').textContent = 'Datenstand ' + datum(lernDaten.zeit) + (lernDaten.fehler ? ' · ' + lernDaten.fehler : '');
+      lernstandMalen(lernDaten);
+    } catch (e) {
+      $('lern-stand').textContent = 'Lernstand nicht erreichbar (Panda Agent aktualisieren?). ' + (lernDaten ? 'Anzeige ist älter.' : '');
+    } finally {
+      lernBusy = false;
+      $('lern-neu').disabled = false;
+    }
+  }
+
+  function kachel(farbe, titel, wert, klein) {
+    const k = el('article', 'metric' + (farbe ? ' ' + farbe : ''));
+    k.append(el('span', '', titel), el('strong', '', wert), el('small', '', klein));
+    return k;
+  }
+  function abschnitt(titel, erklaerung) {
+    const s = el('section', 'lern-abschnitt');
+    s.append(el('h3', '', titel));
+    if (erklaerung) s.append(el('p', 'micro', erklaerung));
+    return s;
+  }
+  function werteListe(paare) {   // [Bezeichnung, Wert] als zweispaltige Liste
+    const dl = el('dl', 'kv');
+    paare.filter(Boolean).forEach(([k, v]) => dl.append(el('dt', '', k), el('dd', '', String(v))));
+    return dl;
+  }
+  function tabelle(kopf, zeilen) {
+    const wrap = el('div', 'table-scroll');
+    const t = el('table', 'lern-tabelle');
+    const th = el('tr');
+    kopf.forEach((k) => th.append(el('th', '', k)));
+    const thead = el('thead'); thead.append(th);
+    const tb = el('tbody');
+    zeilen.forEach((z) => { const tr = el('tr'); z.forEach((v) => tr.append(el('td', '', String(v)))); tb.append(tr); });
+    t.append(thead, tb);
+    wrap.append(t);
+    return wrap;
+  }
+  // Rangliste mit kleinen Balken (Gattungen, Klassen); eine Farbe, Zahl als Text daneben
+  function rangliste(eintraege, wertVon, textVon) {
+    const max = Math.max(1, ...eintraege.map(wertVon));
+    const box = el('div', 'rang');
+    eintraege.forEach((e) => {
+      const zeile = el('div', 'rang-zeile');
+      const balken = el('div', 'rang-balken'); const fuell = el('span');
+      fuell.style.width = (100 * wertVon(e) / max) + '%';
+      balken.append(fuell);
+      zeile.append(el('span', 'rang-name', String(e.name).replaceAll('_', ' ')), balken, el('span', 'rang-zahl', textVon(e)));
+      box.append(zeile);
+    });
+    if (!eintraege.length) box.append(el('p', 'empty', 'Keine Einträge.'));
+    return box;
+  }
+  // Säulen je Lauf: Anteil „YOLO sicher“. Modellwechsel als Trennlinie mit Namen.
+  function verlaufDiagramm(laeufe) {
+    const box = el('div', 'lern-diagramm');
+    box.setAttribute('role', 'img');
+    box.setAttribute('aria-label', 'Anteil YOLO sicher je Lauf, ' + laeufe.length + ' Läufe; Werte in der Tabelle darunter');
+    const achse = el('div', 'lern-achse');
+    ['100 %', '50 %', '0 %'].forEach((t) => achse.append(el('span', '', t)));
+    const flaeche = el('div', 'lern-saeulen');
+    let vorher = null;
+    laeufe.forEach((l) => {
+      if (vorher !== null && l.modell !== vorher) {
+        const trenn = el('div', 'lern-wechsel');
+        trenn.title = 'Neues Modell: ' + modellKurz(l.modell);
+        trenn.append(el('span', '', modellKurz(l.modell)));
+        flaeche.append(trenn);
+      }
+      vorher = l.modell;
+      const s = el('div', 'lern-saeule');
+      s.title = laufZeit(l.lauf) + ' · ' + modellKurz(l.modell) + '\nYOLO sicher: ' + l.yolo + ' von ' + l.objekte + ' (' + pz(l.anteil_yolo) + ')';
+      s.tabIndex = 0;
+      const f = el('span');
+      f.style.height = Math.max(0, Math.min(100, 100 * (l.anteil_yolo || 0))) + '%';
+      s.append(f);
+      flaeche.append(s);
+    });
+    if (!laeufe.length) flaeche.append(el('p', 'empty', 'Noch keine Läufe mit Erkennungen.'));
+    box.append(achse, flaeche);
+    return box;
+  }
+
+  function lernstandMalen(d) {
+    const ziel = $('lern-inhalt');
+    ziel.replaceChildren();
+    const db = d.datenbank || {};
+    const erk = d.erkennung || {};
+    const laeufe = erk.laeufe || [];
+    const modelle = erk.modelle || [];
+    const abl = d.ablage || {};
+    const gr = (d.greifen || {}).griffe || null;
+    const ab = (d.greifen || {}).abbrueche || {};
+    const letzter = laeufe[laeufe.length - 1];
+    const jetztM = modelle[modelle.length - 1];
+    const vorM = modelle[modelle.length - 2];
+    const ob = db.objekte || {};
+
+    // Kernaussagen
+    const k = el('div', 'metrics');
+    k.append(
+      kachel('blue', 'YOLO sicher (letzter Lauf)', letzter ? pz(letzter.anteil_yolo) : '—',
+        jetztM ? 'Mit ' + modellKurz(jetztM.modell) + ' im Mittel ' + pz(jetztM.anteil_yolo) +
+          (vorM ? ' · vorher (' + modellKurz(vorM.modell) + ') ' + pz(vorM.anteil_yolo) : '') : 'Noch keine Läufe'),
+      kachel('green', 'Ablage genau (≤ 5 mm)', pz(abl.bis_5mm),
+        abl.abstand_mm && abl.abstand_mm.n ? 'Median ' + mmText(abl.abstand_mm.median) + ' · ≤ 10 mm: ' + pz(abl.bis_10mm) + ' · ' + abl.abstand_mm.n + ' Teile' : 'Noch keine Ablage-Kontrollen'),
+      kachel('', 'Griffe gehalten', gr ? gr.erfolg + ' / ' + gr.gesamt : '—',
+        (gr ? gr.verrutscht + ' verrutscht · ' + gr.verloren + ' verloren · ' : '') + (ab.gesamt || 0) + ' Abbrüche (echte Läufe)'),
+      kachel('coral', 'Trainingsmaterial', zahlText(ob.label_umriss),
+        'Objekte mit Name und Umriss · ' + zahlText(ob.geprueft) + ' geprüft · ' + zahlText(ob.offen) + ' ohne Name'));
+    ziel.append(k);
+
+    // Erkennung je Lauf
+    const s1 = abschnitt('Erkennung: lernt das eigene Modell?',
+      'Je Lauf der Anteil der Teile, die YOLO selbst sicher erkannt hat (ohne GPT zu fragen). Steigen die Säulen nach einem neuen Modell, wirkt das Lernen. „YOLO = GPT“: GPT wurde gefragt und nannte dieselbe Klasse wie YOLO – ein Zeichen, dass YOLO oft schon richtig liegt, aber noch nicht sicher genug ist.');
+    s1.append(verlaufDiagramm(laeufe));
+    const det = el('details');
+    det.append(el('summary', '', 'Tabelle je Lauf (' + laeufe.length + (erk.laeufe_gesamt > laeufe.length ? ' von ' + erk.laeufe_gesamt : '') + ')'));
+    det.append(tabelle(['Lauf', 'Modell', 'Teile', 'YOLO sicher', 'GPT gefragt', 'YOLO = GPT', 'gewählt'],
+      laeufe.slice().reverse().map((l) => [laufZeit(l.lauf), modellKurz(l.modell), l.objekte, l.yolo + ' (' + pz(l.anteil_yolo) + ')',
+        l.gpt + (l.ohne_gpt ? ' (+' + l.ohne_gpt + ' ohne GPT)' : ''), l.yolo_gpt_einig + ' / ' + l.gpt_fertig, l.gewaehlt])));
+    s1.append(det);
+    if (modelle.length) {
+      s1.append(tabelle(['Modell', 'Läufe', 'Teile', 'YOLO sicher'],
+        modelle.map((m) => [modellKurz(m.modell), m.laeufe, m.objekte, m.yolo + ' (' + pz(m.anteil_yolo) + ')'])));
+    }
+    ziel.append(s1);
+
+    // Datenbank
+    const s2 = abschnitt('Datenbank: was ist gesammelt?',
+      'Bilder und Objekte aus den Läufen sind das Material fürs Training. Nur Objekte mit Name (Label) und Umriss helfen dem Segmentierungsmodell.');
+    const zwei = el('div', 'lern-zwei');
+    const bi = db.bilder || {};
+    const an = db.anfragen || {};
+    const gat = db.gattungen || {};
+    const kl = db.klassen || {};
+    zwei.append(werteListe([
+      ['Bilder', zahlText(bi.gesamt) + (bi.vollstaendig !== undefined ? ' (' + zahlText(bi.vollstaendig) + ' ganz beschriftet)' : '')],
+      ['Objekte', zahlText(ob.gesamt)],
+      ['… mit Name (Label)', zahlText(ob.label)],
+      ['… mit Umriss', zahlText(ob.umriss)],
+      ['… geprüft', zahlText(ob.geprueft)],
+      ['… ohne Name (offen)', zahlText(ob.offen)],
+      ['… verworfen (kein Teil)', zahlText(ob.verworfen)],
+      ob.label_quelle && ['Name kam von', Object.entries(ob.label_quelle).map(([q, n]) => q + ' ' + n).join(' · ')],
+    ]), werteListe([
+      ['GPT-Anfragen', zahlText(an.gesamt)],
+      ['… fertig', zahlText(an.fertig) + (an.dauer_mittel_s ? ' (Ø ' + an.dauer_mittel_s.toLocaleString('de-DE') + ' s)' : '')],
+      ['… offen / läuft', zahlText(an.offen) + ' / ' + zahlText(an.laeuft)],
+      ['… Fehler', zahlText(an.fehler) + (an.letzter_fehler ? ' (zuletzt: ' + an.letzter_fehler + ')' : '')],
+      ['Klassen', zahlText(kl.gesamt) + (kl.ohne_beispiel ? ' (' + kl.ohne_beispiel + ' ohne Beispiel mit Umriss)' : '')],
+      ['Gattungen fest', zahlText(gat.fest) + ' (' + zahlText(gat.nennungen_fest) + ' Nennungen)'],
+      ['Gattungen Vorschlag', zahlText(gat.vorschlag) + ' (' + zahlText(gat.nennungen_vorschlag) + ' Nennungen)'],
+      db.modell_neu && ['Neuestes Modell', modellKurz(db.modell_neu)],
+    ]));
+    s2.append(zwei);
+    const drei = el('div', 'lern-zwei');
+    const g1 = el('div'); g1.append(el('h4', '', 'Gattungen fest – häufigste'),
+      rangliste(gat.top_fest || [], (e) => e.nennungen, (e) => e.nennungen + '×' + (e.namen ? ' · ' + e.namen + ' Namen' : '')));
+    const g2 = el('div'); g2.append(el('h4', '', 'Gattungen Vorschlag – häufigste'),
+      rangliste(gat.top_vorschlag || [], (e) => e.nennungen, (e) => e.nennungen + '×'));
+    drei.append(g1, g2);
+    s2.append(el('p', 'micro', 'Eine vorgeschlagene Gattung wird fest (und damit eine Klasse fürs Training), wenn GPT sie mehrmals nennt oder ein Mensch sie bestätigt.'));
+    s2.append(drei);
+    if ((kl.beispiele || []).length) {
+      const wenig = kl.beispiele.slice().sort((a, b) => a.objekte - b.objekte).slice(0, 8);
+      const g3 = el('div');
+      g3.append(el('h4', '', 'Klassen mit den wenigsten Beispielen (brauchen mehr Bilder)'),
+        rangliste(wenig, (e) => e.objekte, (e) => e.objekte + ' Objekte'));
+      s2.append(g3);
+    }
+    ziel.append(s2);
+
+    // Ablage
+    const s3 = abschnitt('Ablage-Genauigkeit',
+      'Nach jedem Ablegen fotografiert die Kamera die Ablage: Abstand = wie weit das Teil vom geplanten Platz liegt. Hand = wie weit der Greifer selbst vom Ziel war (Roboter/Kalibrierung); ist der Abstand viel größer als die Hand-Abweichung, verrutscht das Teil beim Loslassen oder Greifen.');
+    const a = abl.abstand_mm || {};
+    const h = abl.hand_mm || {};
+    const dr = abl.drehung_grad || {};
+    s3.append(werteListe([
+      ['Kontrollen', zahlText(abl.eintraege) + ' (Teil gefunden: ' + zahlText(abl.gefunden) + ')'],
+      ['Abstand Mittel / Median / Max', mmText(a.mittel) + ' / ' + mmText(a.median) + ' / ' + mmText(a.max)],
+      ['Anteil ≤ 5 mm / ≤ 10 mm', pz(abl.bis_5mm) + ' / ' + pz(abl.bis_10mm)],
+      ['Hand-Abweichung Mittel / Max', mmText(h.mittel) + ' / ' + mmText(h.max)],
+      ['Drehung Median (Betrag)', (typeof dr.median === 'number' ? dr.median.toLocaleString('de-DE') + '°' : '—')],
+    ]));
+    if ((abl.je_lauf || []).length > 1) {
+      const d2 = el('details');
+      d2.append(el('summary', '', 'Je Lauf'));
+      d2.append(tabelle(['Lauf', 'Teile', 'Median', 'Mittel', 'Max'],
+        abl.je_lauf.slice().reverse().map((l) => [laufZeit(l.lauf), l.n, mmText(l.median), mmText(l.mittel), mmText(l.max)])));
+      s3.append(d2);
+    }
+    if ((abl.letzte || []).length) {
+      s3.append(el('h4', '', 'Letzte Ablagen'));
+      s3.append(tabelle(['Zeit', 'Teil', 'Abstand', 'dx / dy', 'Drehung', 'Hand dx / dy'],
+        abl.letzte.map((e) => [String(e.zeit || '').slice(5, 16), (e.nr ? e.nr + ': ' : '') + String(e.klasse || '?').replaceAll('_', ' '),
+          e.gefunden ? mmText(e.abstand_mm) : 'nicht gefunden',
+          e.gefunden ? mmText(e.dx_mm) + ' / ' + mmText(e.dy_mm) : '—',
+          typeof e.drehung_grad === 'number' ? e.drehung_grad.toLocaleString('de-DE') + '°' : '—',
+          mmText(e.hand_dx_mm) + ' / ' + mmText(e.hand_dy_mm)])));
+    }
+    ziel.append(s3);
+
+    // Greifen
+    const s4 = abschnitt('Greifen & Abbrüche',
+      'Griffe: Teile, die gefasst und getragen wurden (Tabelle griffe). Fehlgriffe vor dem Tragen und andere Abbrüche stehen in abbrueche.jsonl (nur echte Läufe, ohne Testmodus). Einzelheiten je Lauf: Abschnitt „Auswertung“.');
+    s4.append(werteListe([
+      gr && ['Griffe', gr.gesamt + ' · gehalten ' + gr.erfolg + ' (' + pz(gr.quote) + ') · verrutscht ' + gr.verrutscht + ' · verloren ' + gr.verloren],
+      gr && gr.name_quelle && ['Name beim Greifen von', Object.entries(gr.name_quelle).map(([q, n]) => q + ' ' + n).join(' · ')],
+      ['Abbrüche', zahlText(ab.gesamt) + ' (Teil übersprungen: ' + zahlText(ab.uebersprungen) + ', Lauf beendet: ' + zahlText(ab.lauf_beendet) + ')'],
+    ]));
+    if ((ab.arten || []).length) s4.append(rangliste(ab.arten.map((x) => ({ name: x.art, anzahl: x.anzahl })), (e) => e.anzahl, (e) => e.anzahl + '×'));
+    (ab.letzte || []).forEach((x) => s4.append(el('p', 'micro', datum(x.zeit) + ' · ' + (x.objekt || 'ohne Teil') + ' · ' + x.art + (x.uebersprungen ? ' (übersprungen)' : '') + ': ' + x.meldung)));
+    ziel.append(s4);
+  }
+
+  $('lernstand-auf').onclick = () => {
+    if (!hasCfg()) return openSettings();
+    if (!lernDlg.open) lernDlg.showModal();
+    lernstandLaden();
+  };
+  $('lern-zu').onclick = () => lernDlg.close();
+  $('lern-neu').onclick = lernstandLaden;

@@ -1022,3 +1022,117 @@ dialog h2 {
     scroll-behavior:auto
   }
 }
+
+/* Tests am Roboter: Checkliste mit Startknöpfen (gleiche Aufgaben wie in VS Code) */
+.tests {
+  margin-top:26px
+}
+.tests .gruppe {
+  border-top:1px solid var(--line);
+  padding:16px 0 8px
+}
+.tests .gruppe:first-child {
+  border-top:0
+}
+.tests .gruppe h3 {
+  display:flex;
+  justify-content:space-between;
+  gap:12px;
+  margin-bottom:8px
+}
+.tests .gruppe h3 .zahl {
+  font-weight:500;
+  color:var(--muted);
+  font-size:.875rem;
+  white-space:nowrap
+}
+.tests .gruppe > .muted {
+  margin-bottom:8px
+}
+.tests .starter {
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  margin-bottom:10px
+}
+.tests .starter button.roboter {
+  background:#fff4e8;
+  border-color:#d9963a;
+  color:#6b4210
+}
+.tests .starter .art {
+  font-weight:500;
+  font-size:.75rem;
+  margin-left:6px;
+  color:var(--muted)
+}
+.tests .starter button.roboter .art {
+  color:#6b4210
+}
+.tests label.punkt {
+  display:flex;
+  gap:12px;
+  align-items:flex-start;
+  padding:8px 6px;
+  border-radius:8px;
+  cursor:pointer;
+  font-size:.9375rem
+}
+.tests label.punkt:hover {
+  background:#f0f4f9
+}
+.tests label.punkt input {
+  width:20px;
+  height:20px;
+  flex-shrink:0;
+  margin:2px 0 0;
+  accent-color:var(--green)
+}
+.tests label.punkt.erledigt span {
+  color:var(--muted);
+  text-decoration:line-through
+}
+.tests .erwartet {
+  font-size:.875rem;
+  background:#eef4fd;
+  border-left:3px solid var(--blue);
+  border-radius:6px;
+  padding:8px 12px;
+  margin:6px 0
+}
+#test-meldung {
+  min-height:1.5em;
+  margin:12px 0 8px;
+  font-size:.9375rem
+}
+#test-meldung.fehler {
+  color:#b23a2e
+}
+#test-meldung.fehler::before {
+  content:"✕ "
+}
+#test-meldung.ok::before {
+  content:"✓ ";
+  color:var(--green)
+}
+#test-ausgabe {
+  background:#1f2937;
+  color:#e5e9f0;
+  border-radius:8px;
+  padding:12px;
+  font-size:.8125rem;
+  max-height:340px;
+  overflow:auto;
+  white-space:pre-wrap;
+  word-break:break-word;
+  margin:0 0 12px
+}
+#test-ausgabe[hidden] {
+  display:none
+}
+.test-stand {
+  border-top:1px solid var(--line);
+  padding-top:12px;
+  font-size:.875rem;
+  color:var(--muted)
+}

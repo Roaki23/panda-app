@@ -543,6 +543,141 @@
     document.querySelectorAll('nav a').forEach(n => n.classList.toggle('active', n === a));
   });
 
+  // ---------- Tests am Roboter (zum Abhaken) ----------
+  // Knöpfe: [Aufgaben-ID beim Agent, Text, Art]  roboter = Roboter fährt, terminal = läuft am Laborrechner
+  const TESTS = [
+    { titel: '0. Vorbereitung', knoepfe: [['gpt', 'GPT prüfen']], punkte: [
+      ['gpt', '„GPT prüfen“ zeigt: Schlüssel gefunden, Server erreichbar, Schlüssel gültig.'],
+    ] },
+    { titel: '1. Lauf mit Bericht', hinweis: '4–6 gemischte Teile auf den Tisch legen.',
+      knoepfe: [['lauf', 'Lauf mit Suchlauf', 'roboter'], ['bericht', 'Bericht öffnen'],
+                ['verlauf', 'Verlauf aller Läufe']],
+      punkte: [
+        ['arm', 'Der Arm verhält sich wie bisher und wartet nicht länger auf GPT.'],
+        ['ende', 'Am Ende „Bericht zum Lauf … entsteht“, das Programm endet normal.'],
+        ['bericht', '„Bericht öffnen“ zeigt den Lauf (am Laborrechner öffnet er sich nach höchstens etwa 90 s von selbst).'],
+        ['anzahl', 'Anzahl und Nummern der Teile stimmen mit der Übersicht.'],
+        ['karte', 'Lage auf der Tischkarte passt (oben = vom Roboter weg).'],
+        ['fotos', 'Die Fotoausschnitte zeigen das richtige Teil.'],
+        ['griff', '„gewählt“ und „gegriffen“ stimmen.'],
+        ['namen', 'Die GPT-Namen sind sinnvoll.'],
+        ['zwei', 'Nach einem zweiten Lauf: „Verlauf aller Läufe“ zeigt zwei Zeilen, das Diagramm im Bericht zwei Balken.'],
+      ],
+      erwartet: 'Erwartet, kein Fehler: Mit yolo11x.pt liegt der YOLO-Anteil bei 0 %, alle Teile laufen über GPT.' },
+    { titel: '2. Sonderfälle', knoepfe: [['auswertung', 'Auswertung (Text)']], punkte: [
+      ['stopp', 'Lauf mit dem Stopp-Taster abbrechen: Programm endet sauber, Bericht kommt trotzdem.'],
+      ['netz', 'Lauf ohne Netz: bricht nicht ab, Bericht zeigt „GPT-Fehler“ oder „noch unklar“.'],
+      ['text', '„Auswertung (Text)“ zeigt dieselben Teile wie der Bericht.'],
+    ] },
+    { titel: '3. Anlernen', knoepfe: [['anlernen', 'Anlernen', 'roboter terminal'], ['datenbank', 'Datenbank-Info']],
+      punkte: [
+        ['umrunden', 'Der Roboter umrundet das Teil wie bisher.'],
+        ['vorschlag', 'Erst wenn der Roboter steht, kommt der GPT-Vorschlag (Name, Material, Masse, Maße).'],
+        ['enter', 'Im Terminal am Laborrechner mit Enter übernommen.'],
+        ['klasse', '„Datenbank-Info“ zeigt die neue Klasse.'],
+        ['aehnlich', 'Zweites, ähnliches Teil: Die vorhandene Klasse erscheint als nummerierter Vorschlag.'],
+      ] },
+    { titel: '4. Lernkette (später, ohne Roboter)',
+      knoepfe: [['namen', 'Neue GPT-Namen prüfen', 'terminal'], ['export', 'Datensatz exportieren', 'terminal'],
+                ['probelauf', 'YOLO-Probelauf', 'terminal'], ['labels', 'Labels prüfen', 'terminal'],
+                ['tests', 'Tests (offline)', 'terminal']],
+      punkte: [
+        ['namen', '„Neue GPT-Namen prüfen“ zeigt neue Namen und ähnliche Klassen.'],
+        ['export', '„Datensatz exportieren“ meldet übermalte Fotos.'],
+        ['uebermalt', 'In images/train: ungeklärte Teile grau übermalt, beschriftete unversehrt.'],
+        ['probelauf', 'Optional: „YOLO-Probelauf“ läuft durch.'],
+      ] },
+  ];
+  const ROBOTER_TEXT = 'Der Roboter fährt. Nur starten, wenn du selbst am Roboter stehst und den Not-Halt in der Hand hast.';
+  let testHaken = {};
+  try { testHaken = JSON.parse(localStorage.getItem('panda-tests')) || {}; } catch (e) { testHaken = {}; }
+  let testBusy = false;
+
+  function testKnopf(id, text, art) {
+    const roboter = art.includes('roboter');
+    const b = knopf(roboter ? '⚠ ' + text : text, roboter ? 'roboter' : 'secondary',
+      () => testStarten(id, text, art), testBusy);
+    if (art.includes('terminal')) b.append(el('span', 'art', '▸ Terminal'));
+    return b;
+  }
+  function testsMalen() {
+    const ziel = $('test-gruppen');
+    ziel.replaceChildren();
+    let alle = 0, fertig = 0;
+    TESTS.forEach((g, gi) => {
+      const box = el('div', 'gruppe');
+      const h = el('h3');
+      const n = g.punkte.filter((p) => testHaken[gi + '.' + p[0]]).length;
+      alle += g.punkte.length; fertig += n;
+      h.append(el('span', '', g.titel), el('span', 'zahl', n + ' / ' + g.punkte.length + ' erledigt'));
+      box.append(h);
+      if (g.hinweis) box.append(el('p', 'muted', g.hinweis));
+      const st = el('div', 'starter');
+      g.knoepfe.forEach(([id, text, art]) => st.append(testKnopf(id, text, art || '')));
+      box.append(st);
+      g.punkte.forEach(([pid, text]) => {
+        const key = gi + '.' + pid;
+        const lab = el('label', 'punkt' + (testHaken[key] ? ' erledigt' : ''));
+        const cb = el('input');
+        cb.type = 'checkbox';
+        cb.checked = !!testHaken[key];
+        cb.onchange = () => {
+          if (cb.checked) testHaken[key] = new Date().toISOString(); else delete testHaken[key];
+          localStorage.setItem('panda-tests', JSON.stringify(testHaken));
+          testsMalen();
+        };
+        lab.append(cb, el('span', '', text));
+        box.append(lab);
+      });
+      if (g.erwartet) box.append(el('p', 'erwartet', g.erwartet));
+      ziel.append(box);
+    });
+    $('test-stand').textContent = fertig + ' von ' + alle + ' Punkten abgehakt';
+  }
+  $('test-reset').onclick = () => {
+    if (!confirm('Alle Häkchen zurücksetzen?')) return;
+    testHaken = {};
+    localStorage.setItem('panda-tests', '{}');
+    testsMalen();
+  };
+
+  function testMeldung(text, fehler) {
+    const m = $('test-meldung');
+    m.textContent = text;
+    m.className = fehler ? 'fehler' : fehler === false ? 'ok' : '';
+  }
+  async function testStarten(id, text, art) {
+    if (!hasCfg()) { openSettings(); return; }
+    if (testBusy) return;
+    if (art.includes('roboter') && !confirm(ROBOTER_TEXT)) return;
+    if (id === 'bericht') {
+      // Bericht mit Fotos nur über die direkte Verbindung (nie über GitHub)
+      if (!direkt || !direktOk) { testMeldung('Bericht nur über die direkte Verbindung zum Laborrechner – gerade nicht erreichbar.', true); return; }
+      window.open(direkt.url + '/bericht?key=' + encodeURIComponent(direkt.key) + '&t=' + Date.now(), '_blank');
+      testMeldung('Bericht wird erzeugt und in neuem Tab geöffnet …');
+      return;
+    }
+    testBusy = true;
+    testsMalen();
+    testMeldung(text + ': wird gestartet …' + (direkt && direktOk ? '' : ' (über GitHub, bis zu 90 s)'));
+    try {
+      const r = await befehl('aufgabe', { aufgabe: id });
+      if (!r) testMeldung(text + ': keine Antwort vom Laptop', true);
+      else testMeldung(r.message || r.state, r.state !== 'done');
+      if (r && r.state === 'done' && id === 'lauf') programmLaeuft = true;
+      const aus = $('test-ausgabe');
+      if (r && r.ausgabe) { aus.textContent = r.ausgabe; aus.hidden = false; }
+      else if (r && r.state === 'done') aus.hidden = true;
+    } catch (e) {
+      testMeldung(text + ': Fehler – ' + e.message, true);
+    } finally {
+      testBusy = false;
+      testsMalen();
+      setTimeout(refresh, direktOk ? 1500 : 4000);
+    }
+  }
+  testsMalen();
+
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js');
 
   let refreshLaeuft = false;

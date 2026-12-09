@@ -25,7 +25,7 @@ const PROGRAMM_LOG = path.join(PANDA_DIR, 'v2', 'logs', 'panda.log');
 const DRY_RUN = false;
 // =========================
 
-const ALLOWED_ACTIONS = ['start', 'erkennen', 'antwort', 'objekt_anlegen'];
+const ALLOWED_ACTIONS = ['start', 'erkennen', 'antwort', 'objekt_anlegen', 'aufgabe'];
 const POLL_MS = 10_000;              // Befehle alle 10 s abfragen
 const POLL_FRAGE_MS = 3_000;         // ... alle 3 s, solange das Programm auf eine Antwort wartet
 const FRAGE_MS = 1_500;              // so oft nach neuen Fragen des Programms sehen
@@ -72,7 +72,7 @@ let frageId: string | null = null;      // in panda-data gemeldete Frage
 let frageBusy = false;
 
 type Init = { method?: string; body?: string; headers?: Record<string, string> };
-type Ergebnis = { state: string; message?: string; objects?: any[]; zeit?: string };
+type Ergebnis = { state: string; message?: string; objects?: any[]; zeit?: string; ausgabe?: string };
 
 function pythonWerkzeug(name: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -222,7 +222,7 @@ function warte(ms: number) {
 
 function programmLaeuft(): Promise<boolean> {
   return new Promise((res) => {
-    execFile('pgrep', ['-f', 'python.* panda_kamera_hoch\\.py'], (err) => res(!err));
+    execFile('pgrep', ['-f', 'python.* (panda_kamera_hoch|objekt_einlernen)\\.py'], (err) => res(!err));
   });
 }
 
@@ -363,7 +363,8 @@ function bodyLesen(req: http.IncomingMessage): Promise<string> {
 //   GET  /stream, /bild.jpg    Live-Bild (vom Kameradienst durchgereicht)
 //   GET  /zustand              Status, letzte Meldung, offene Frage des Programms
 //   GET  /frage.jpg            Bild zur offenen Frage (Übersicht, Ablageplan)
-//   POST /befehl               {"action": "start" | "erkennen" | "antwort", ...} -> Ergebnis
+//   POST /befehl               {"action": "start" | "erkennen" | "antwort" | "aufgabe", ...} -> Ergebnis
+//   GET  /bericht              HTML-Bericht des letzten Laufs (mit Fotos: nur hier, nie über GitHub)
 function proxyStarten() {
   if (proxy) return;
   proxy = http.createServer(async (req, res) => {
@@ -421,6 +422,17 @@ function proxyStarten() {
       }
       lastBeat = 0; // Status auch auf GitHub bald aktualisieren
       jsonAntwort(res, 200, ergebnis);
+      return;
+    }
+    if (url.pathname === '/bericht' && req.method === 'GET') {
+      const r = await berichtErzeugen();
+      if (r.ok) {
+        res.writeHead(200, { ...CORS, 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(fs.readFileSync(BERICHT_DATEI));
+      } else {
+        res.writeHead(500, { ...CORS, 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(r.ausgabe || 'Bericht konnte nicht erzeugt werden');
+      }
       return;
     }
     if (!['/stream', '/bild.jpg'].includes(url.pathname) || req.method !== 'GET') {
@@ -552,8 +564,47 @@ function runInTerminal(command: string) {
   terminal.sendText(command);
 }
 
+// F36: Das Terminal „Panda“ gilt als belegt, bis der gestartete Befehl wirklich zu Ende ist (auch nach
+// Strg+C). Sonst landet der nächste Befehl als Eingabe in einem Werkzeug, das gerade auf Enter wartet.
+// Jeder Start läuft deshalb als Skript, das seine Prozessnummer hinterlegt.
+const TERMINAL_SKRIPT = path.join(FERN_DIR, 'terminal.sh');
+const TERMINAL_PID = path.join(FERN_DIR, 'terminal.pid');
+const TERMINAL_NAME = path.join(FERN_DIR, 'terminal.name');
+const TERMINAL_ANLAUF_MS = 10_000;   // so lange gilt es als belegt, bis das Skript seine Nummer schreibt
+let terminalGestartet = 0;
+
+function terminalBelegt(): string | null {
+  let name = 'Aufgabe';
+  try {
+    name = fs.readFileSync(TERMINAL_NAME, 'utf8').trim() || name;
+  } catch {
+    /* ohne Namen */
+  }
+  try {
+    const pid = Number(fs.readFileSync(TERMINAL_PID, 'utf8').trim());
+    // nur unser Skript zählt (eine wiederverwendete Prozessnummer nicht)
+    if (pid > 0 && fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(TERMINAL_SKRIPT)) return name;
+  } catch {
+    /* Prozess weg oder Datei fehlt */
+  }
+  return Date.now() - terminalGestartet < TERMINAL_ANLAUF_MS ? name : null;
+}
+
+function imTerminalStarten(name: string, befehl: string) {
+  fs.mkdirSync(FERN_DIR, { recursive: true });
+  fs.rmSync(TERMINAL_PID, { force: true });
+  fs.writeFileSync(TERMINAL_NAME, name);
+  fs.writeFileSync(TERMINAL_SKRIPT,
+    `#!/usr/bin/env bash\n# gestartet vom Panda Agent: ${name.replace(/\n/g, ' ')}\n` +
+    `echo $$ > '${TERMINAL_PID}'\n${befehl}\n`);
+  terminalGestartet = Date.now();
+  runInTerminal(`bash '${TERMINAL_SKRIPT}'`);
+}
+
 async function aktionStart(cmd: any): Promise<Ergebnis> {
   if (startZeit || await programmLaeuft()) return { state: 'error', message: 'Programm läuft oder startet bereits' };
+  const belegt = terminalBelegt();
+  if (belegt) return { state: 'error', message: `Terminal „Panda“ ist noch belegt (${belegt}) – erst dort beenden` };
   let objekt: string | null = null;
   if (cmd.objekt !== undefined && cmd.objekt !== null && cmd.objekt !== '') {
     objekt = String(cmd.objekt);
@@ -567,7 +618,7 @@ async function aktionStart(cmd: any): Promise<Ergebnis> {
   fs.mkdirSync(FERN_DIR, { recursive: true });
   for (const f of ['anfrage.json', 'anfrage.jpg', 'antwort.json']) fs.rmSync(path.join(FERN_DIR, f), { force: true });
   await vorschauStoppen();
-  runInTerminal(startBefehl(objekt));
+  imTerminalStarten(objekt ? `Programm: ${objekt}` : 'Programm (Suchlauf)', startBefehl(objekt));
   return { state: 'done', message: objekt ? `gestartet: ${objekt}` : 'gestartet' };
 }
 
@@ -680,6 +731,84 @@ async function frageMelden() {
   }
 }
 
+// ---------- Tests aus der PWA (gleiche Befehle wie die VS-Code-Aufgaben) ----------
+// Die PWA schickt nur eine ID aus dieser festen Liste. Der Befehl selbst kommt aus
+// ~/panda-test/.vscode/tasks.json (eine Quelle für VS Code und PWA).
+//   lauf      = wie "Programm starten" (Suchlauf, Fragen kommen in die PWA)
+//   ausgabe   = kurz, ohne Eingaben: Ausgabe geht als Text an die PWA
+//   terminal  = im Terminal "Panda" am Laborrechner (Eingaben dort, Roboter/Kamera oder lang)
+type Aufgabe = { label: string; art: 'lauf' | 'ausgabe' | 'terminal'; roboter?: boolean };
+const AUFGABEN: Record<string, Aufgabe> = {
+  gpt:        { label: '0 · GPT prüfen', art: 'ausgabe' },
+  lauf:       { label: '1 · Lauf mit Suchlauf  ⚠ ROBOTER FÄHRT', art: 'lauf', roboter: true },
+  auswertung: { label: '1 · Auswertung letzter Lauf (Text)', art: 'ausgabe' },
+  verlauf:    { label: '1 · Verlauf aller Läufe', art: 'ausgabe' },
+  anlernen:   { label: '3 · Anlernen  ⚠ ROBOTER FÄHRT', art: 'terminal', roboter: true },
+  datenbank:  { label: '3 · Datenbank-Info', art: 'ausgabe' },
+  namen:      { label: '4 · Neue GPT-Namen prüfen', art: 'terminal' },
+  labels:     { label: '4 · Labels prüfen (Fotos)', art: 'terminal' },
+  export:     { label: '4 · Datensatz exportieren', art: 'terminal' },
+  probelauf:  { label: '4 · YOLO-Probelauf (Training)', art: 'terminal' },
+  tests:      { label: 'Tests (offline)', art: 'terminal' },
+};
+const AUSGABE_MS = 55_000;          // unter der Wartezeit der PWA (70 s), sonst schickt sie doppelt
+const AUSGABE_MAX = 8_000;          // so viele Zeichen Ausgabe zurück (Ende der Ausgabe)
+const BERICHT_DATEI = path.join(FERN_DIR, 'bericht.html');
+
+function aufgabenBefehl(label: string): string | null {
+  try {
+    const t = JSON.parse(fs.readFileSync(path.join(PANDA_DIR, '.vscode', 'tasks.json'), 'utf8'));
+    const a = (t.tasks ?? []).find((x: any) => x.label === label);
+    return a && typeof a.command === 'string' ? a.command : null;
+  } catch {
+    return null;
+  }
+}
+
+function shellAusfuehren(befehl: string, ms: number): Promise<{ ok: boolean; ausgabe: string }> {
+  return new Promise((res) => {
+    execFile('bash', ['-lc', befehl], { cwd: path.join(PANDA_DIR, 'v2'), timeout: ms, maxBuffer: 4_000_000,
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8' } }, (err, stdout, stderr) => {
+      // eslint-disable-next-line no-control-regex
+      let text = (String(stdout) + (stderr ? '\n' + String(stderr) : '')).replace(/\x1b\[[0-9;]*m/g, '').trim();
+      if (err && (err as any).killed) text += `\n(abgebrochen nach ${Math.round(ms / 1000)} s)`;
+      if (text.length > AUSGABE_MAX) text = '…\n' + text.slice(-AUSGABE_MAX);
+      res({ ok: !err, ausgabe: text });
+    });
+  });
+}
+
+async function berichtErzeugen(): Promise<{ ok: boolean; ausgabe: string }> {
+  fs.mkdirSync(FERN_DIR, { recursive: true });
+  return shellAusfuehren(`../bin/python werkzeuge/lauf_auswerten.py --html '${BERICHT_DATEI}'`, AUSGABE_MS);
+}
+
+async function aktionAufgabe(cmd: any): Promise<Ergebnis> {
+  const id = String(cmd.aufgabe);
+  const a = Object.prototype.hasOwnProperty.call(AUFGABEN, id) ? AUFGABEN[id] : undefined;
+  if (!a) return { state: 'error', message: 'Unbekannte Aufgabe' };
+  if (a.art === 'lauf') return aktionStart({ objekt: null });
+  const befehl = aufgabenBefehl(a.label);
+  if (!befehl) return { state: 'error', message: `„${a.label}“ fehlt in ~/panda-test/.vscode/tasks.json – git pull?` };
+  if (a.art === 'ausgabe') {
+    const r = await shellAusfuehren(befehl, AUSGABE_MS);
+    return { state: r.ok ? 'done' : 'error', message: r.ok ? `${a.label}: fertig` : `${a.label}: Fehler`,
+      ausgabe: r.ausgabe };
+  }
+  if (startZeit || await programmLaeuft()) return { state: 'error', message: 'Programm läuft gerade – erst nach dem Ende' };
+  const belegt = terminalBelegt();
+  if (belegt) return { state: 'error', message: `Terminal „Panda“ ist noch belegt (${belegt}) – erst dort beenden` };
+  // F35: Testmodus gilt für jeden Startweg – Roboteraufgaben laufen dann nur mit --dry-run
+  const testmodus = !!a.roboter && DRY_RUN;
+  if (a.roboter) {   // Kamera für das Programm freigeben, Vorschau nicht wieder starten
+    sperreBis = Date.now() + START_SPERRE_MS;
+    await vorschauStoppen();
+  }
+  imTerminalStarten(a.label, `cd ~/panda-test/v2 && ${befehl}${testmodus ? ' --dry-run' : ''}`);
+  return { state: 'done', message: `${a.label}: läuft im Terminal „Panda“ am Laborrechner (Eingaben dort)`
+    + (testmodus ? ' – Testmodus, Roboter fährt nicht' : '') };
+}
+
 // Aktionen nacheinander, egal ob sie über GitHub oder direkt über den Tunnel kommen
 let aktionKette: Promise<unknown> = Promise.resolve();
 function aktionSeriell(cmd: any): Promise<Ergebnis> {
@@ -694,6 +823,7 @@ async function runAction(cmd: any): Promise<Ergebnis> {
   if (action === 'start') return aktionStart(cmd);
   if (action === 'erkennen') return aktionErkennen();
   if (action === 'antwort') return aktionAntwort(cmd);
+  if (action === 'aufgabe') return aktionAufgabe(cmd);
   if (action === 'objekt_anlegen') {
     if (await programmLaeuft() || startZeit) return { state: 'error', message: 'Objekte nur im Leerlauf hinzufügen' };
     const name = String(cmd.name || '').trim();

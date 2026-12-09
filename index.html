@@ -31,6 +31,8 @@
 <span aria-hidden="true">▥</span> Auswertung</a>
 <a href="#verlauf">
 <span aria-hidden="true">◷</span> Laufhistorie</a>
+<a href="#tests">
+<span aria-hidden="true">☑</span> Tests am Roboter</a>
 </nav>
 <div class="sidebar-bottom">
 <span class="system-label">FRANKA EMIKA PANDA</span>
@@ -221,6 +223,22 @@
 </tr>
 </tbody>
 </table>
+</div>
+</section>
+<section class="panel tests" id="tests" aria-labelledby="tests-title">
+<div class="panel-heading">
+<div>
+<p class="eyebrow">CHECKLISTE</p>
+<h2 id="tests-title">Tests am Roboter</h2>
+</div>
+<button id="test-reset" class="secondary">Häkchen zurücksetzen</button>
+</div>
+<div class="panel-content">
+<p class="muted">Gleiche Aufgaben wie in VS Code (Terminal → Aufgabe ausführen). <strong>⚠ Gelb</strong>: Roboter fährt, Start nur mit Not-Halt in der Hand. <strong>▸ Terminal</strong>: läuft am Laborrechner, Eingaben dort. Häkchen bleiben in diesem Browser gespeichert.</p>
+<div id="test-meldung" role="status"></div>
+<pre id="test-ausgabe" hidden></pre>
+<div id="test-gruppen"></div>
+<p class="test-stand" id="test-stand"></p>
 </div>
 </section>
 <footer class="page-footer">

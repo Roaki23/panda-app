@@ -332,7 +332,7 @@ function jsonAntwort(res: http.ServerResponse, code: number, daten: unknown) {
 function zustandDirekt() {
   const frage = frageLesen();
   if (frage) delete frage.bild_b64;
-  return {
+  const z = {
     state: programmLief ? 'Programm läuft' : startZeit ? 'Programm startet …' : 'Bereit',
     programmLaeuft: programmLief || !!startZeit,
     dryRun: DRY_RUN,
@@ -340,8 +340,25 @@ function zustandDirekt() {
     frage,
     objectsZeit: lastObjectsJson ? JSON.parse(lastObjectsJson).zeit : null,
     dashboardVersion: 1,
-    zeit: new Date().toISOString(),
   };
+  // Stand: ändert sich, sobald sich für die PWA etwas ändert (neue Frage, Start/Ende, Meldung)
+  const stand = crypto.createHash('sha1').update(JSON.stringify(z)).digest('hex').slice(0, 16);
+  return { ...z, stand, zeit: new Date().toISOString() };
+}
+
+// Langes Warten: Die PWA schickt ihren Stand mit; die Antwort kommt erst, wenn sich etwas ändert
+// (z. B. eine neue Frage), spätestens nach warte Sekunden. So erscheint eine Frage sofort statt
+// erst beim nächsten Nachfragen.
+async function zustandAbwarten(res: http.ServerResponse, stand: string | null, warteS: number) {
+  let z = zustandDirekt();
+  const ende = Date.now() + Math.max(0, Math.min(warteS, 25)) * 1000;
+  let zu = false;
+  res.on('close', () => { zu = true; });
+  while (stand && z.stand === stand && Date.now() < ende && !zu) {
+    await new Promise((r) => setTimeout(r, 150));
+    z = zustandDirekt();
+  }
+  if (!zu) jsonAntwort(res, 200, z);
 }
 
 function bodyLesen(req: http.IncomingMessage): Promise<string> {
@@ -361,7 +378,7 @@ function bodyLesen(req: http.IncomingMessage): Promise<string> {
 
 // Ein Zugang über den Tunnel, geschützt mit KAMERA_KEY:
 //   GET  /stream, /bild.jpg    Live-Bild (vom Kameradienst durchgereicht)
-//   GET  /zustand              Status, letzte Meldung, offene Frage des Programms
+//   GET  /zustand              Status, letzte Meldung, offene Frage (?stand=…&warte=20: erst bei Änderung)
 //   GET  /frage.jpg            Bild zur offenen Frage (Übersicht, Ablageplan)
 //   POST /befehl               {"action": "start" | "erkennen" | "antwort" | "aufgabe", ...} -> Ergebnis
 //   GET  /bericht              HTML-Bericht des letzten Laufs (mit Fotos: nur hier, nie über GitHub)
@@ -380,7 +397,7 @@ function proxyStarten() {
       return;
     }
     if (url.pathname === '/zustand' && req.method === 'GET') {
-      jsonAntwort(res, 200, zustandDirekt());
+      await zustandAbwarten(res, url.searchParams.get('stand'), Number(url.searchParams.get('warte')) || 0);
       return;
     }
     if (url.pathname === '/objekte' && req.method === 'GET') {

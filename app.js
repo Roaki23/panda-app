@@ -468,11 +468,17 @@
     }
   }
   let zustandLaeuft = false;
+  let zustandStand = '';      // Stand der letzten Antwort: der Laptop antwortet erst bei Änderung
+  let zustandWarten = 1000;   // Pause bis zur nächsten Abfrage (0 = sofort weiter warten)
   async function zustandDirekt() {
     if (!direkt || zustandLaeuft) return;
     zustandLaeuft = true;
+    zustandWarten = 1000;
     try {
-      const z = await (await direktFetch('/zustand', null, 4000)).json();
+      const pfad = zustandStand ? '/zustand?warte=20&stand=' + encodeURIComponent(zustandStand) : '/zustand';
+      const z = await (await direktFetch(pfad, null, zustandStand ? 30000 : 4000)).json();
+      // Älterer Agent ohne Stand: wie bisher jede Sekunde
+      if (z.stand) { zustandStand = z.stand; zustandWarten = 0; } else zustandStand = '';
       direktOk = true;
       dryRun = z.dryRun !== false;
       if (!busy) setStatus(z.state + (z.dryRun ? ' (Testmodus)' : ''), 'ok');
@@ -494,12 +500,19 @@
       frageAnwenden(z.frage);
     } catch (e) {
       direktOk = false;
+      zustandStand = '';
+      zustandWarten = 2000;
       $('verbindung').textContent = 'Direktverbindung unterbrochen';
     } finally {
       zustandLaeuft = false;
     }
   }
-  setInterval(zustandDirekt, 1000);
+  // Schleife statt festem Takt: mit Stand wartet der Laptop selbst, bis sich etwas ändert
+  (function zustandSchleife() {
+    const weiter = () => setTimeout(zustandSchleife, direkt ? zustandWarten : 1000);
+    if (!direkt || document.hidden) { setTimeout(zustandSchleife, 1000); return; }
+    zustandDirekt().then(weiter, weiter);
+  })();
   fernDlg.addEventListener('cancel', (e) => e.preventDefault());   // Esc schließt nicht aus Versehen
 
   // ---------- Ablauf ----------

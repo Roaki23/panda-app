@@ -223,6 +223,69 @@
     return img;
   }
 
+  // Übersichtsbild mit antippbaren Nummern: zeigt nur den Kartenteil (frage.karte), jede Nummer
+  // liegt auf ihrem Objekt (o.pos, 0..1 im ganzen Bild). Tippen aufs Bild = Vollbild, dort kann
+  // ebenfalls gewählt werden. Ohne Lagedaten (älteres Programm) -> null, dann bleibt das Bild wie bisher.
+  function karteMitNummern(img, frage, umschalten) {
+    const k = frage.karte;
+    const objekte = (frage.objekte || []).filter((o) => Array.isArray(o.pos));
+    if (!Array.isArray(k) || k.length !== 4 || !objekte.length) return null;
+    const [x0, y0, x1, y1] = k.map(Number);
+    if (!(x1 > x0 && y1 > y0)) return null;
+    const feld = el('div', 'karte');
+    feld.setAttribute('aria-label', 'Übersichtskarte: Nummer antippen = wählen, Bild antippen = groß');
+    img.onclick = null;
+    img.style.width = (100 / (x1 - x0)) + '%';
+    img.style.left = (-100 * x0 / (x1 - x0)) + '%';
+    img.style.top = (-100 * y0 / (y1 - y0)) + '%';
+    const seiten = () => {   // Seitenverhältnis des Kartenteils, sobald die Bildgröße bekannt ist
+      if (img.naturalWidth) feld.style.setProperty('--seiten', String(((x1 - x0) * img.naturalWidth) / ((y1 - y0) * img.naturalHeight)));
+    };
+    img.addEventListener('load', seiten); seiten();
+    feld.appendChild(img);
+    const marken = new Map();
+    objekte.forEach((o) => {
+      const m = el('button', 'marke' + (o.erreichbar ? '' : ' nein'), String(o.nr));
+      m.type = 'button';
+      m.title = o.klasse + (o.erreichbar ? '' : ' – nicht greifbar: ' + (o.hinweis || '?'));
+      m.style.left = (100 * (o.pos[0] - x0) / (x1 - x0)) + '%';
+      m.style.top = (100 * (o.pos[1] - y0) / (y1 - y0)) + '%';
+      m.onclick = (e) => { e.stopPropagation(); umschalten(o.nr); };
+      feld.appendChild(m);
+      marken.set(o.nr, m);
+    });
+    // Vollbild: dieselbe Karte wandert in eine Ebene über dem Dialog und wieder zurück
+    const voll = el('div', 'karte-voll');
+    voll.hidden = true;
+    const leiste = el('div', 'karte-leiste');
+    const gewaehlt = el('span', 'karte-wahl');
+    const fertig = knopf('Fertig', 'gruen', (e) => { e.stopPropagation(); zu(); });
+    let stufe = 1;   // Zoom im Vollbild (1x..4x), bei vielen Teilen dicht beieinander
+    const zoomen = (d) => { stufe = Math.max(1, Math.min(4, stufe + d)); feld.style.setProperty('--stufe', String(stufe)); };
+    const kleiner = knopf('−', 'zoom', (e) => { e.stopPropagation(); zoomen(-1); });
+    const groesser = knopf('+', 'zoom', (e) => { e.stopPropagation(); zoomen(1); });
+    kleiner.setAttribute('aria-label', 'Karte verkleinern'); groesser.setAttribute('aria-label', 'Karte vergrößern');
+    leiste.append(kleiner, groesser, gewaehlt, fertig);
+    const platz = el('div', 'karte-platz');
+    voll.append(platz, leiste);
+    const halter = el('div', 'karte-halter');
+    halter.append(feld, voll);
+    const auf = () => { platz.appendChild(feld); voll.hidden = false; };
+    const zu = () => { stufe = 1; feld.style.removeProperty('--stufe'); voll.hidden = true; halter.insertBefore(feld, voll); };
+    feld.onclick = () => { if (voll.hidden) auf(); };
+    return {
+      el: halter,
+      malen(wahl) {
+        marken.forEach((m, nr) => {
+          const i = wahl.indexOf(nr);
+          m.classList.toggle('gewaehlt', i >= 0);
+          if (i >= 0) m.dataset.reihe = (i + 1) + '.'; else delete m.dataset.reihe;
+        });
+        gewaehlt.textContent = wahl.length ? 'Reihenfolge: ' + wahl.join(' → ') : 'Nummern antippen zum Wählen';
+      },
+    };
+  }
+
   function fernZeigen(frage) {
     fernBereich = null;
     const inhalt = $('fern-inhalt');
@@ -241,12 +304,16 @@
     } else if (frage.art === 'auswahl') {
       $('fern-titel').textContent = 'Übersicht: Objekte wählen';
       inhalt.appendChild(el('p', 'fern-text',
-        'Objekte in der Reihenfolge antippen, in der sie gegriffen werden sollen. Nochmal tippen = wieder weg. Bild antippen = groß.'));
+        'Nummern im Bild oder in der Liste in der Reihenfolge antippen, in der gegriffen werden soll. Nochmal tippen = wieder weg. Bild antippen = groß, dort geht das Wählen genauso.'));
       if (frage.hinweis) inhalt.appendChild(el('div', 'warnung', frage.hinweis));
       const img = fernBild(frage);
+      let karte = null;
       if (img && ablageModus === 'individuell' && frage.ablage_waehlbar) {
         bereichEditor(img, inhalt);
-      } else if (img) inhalt.appendChild(img);
+      } else if (img) {
+        karte = karteMitNummern(img, frage, (nr) => umschalten(nr));
+        inhalt.appendChild(karte ? karte.el : img);
+      }
       if (ablageModus === 'individuell' && !frage.ablage_waehlbar) {
         inhalt.append(el('div', 'warnung', 'Keine gemessene Ablagefläche vorhanden. Individuelle Ablage nicht verfügbar; bitte abbrechen und die Ablage prüfen.'));
       }
@@ -257,7 +324,14 @@
       inhalt.appendChild(liste);
       fernWahl = (frage.vorwahl || []).slice();
       const los = knopf('Los', 'gruen', () => fernAntwort('ok', fernWahl), !fernWahl.length);
+      const umschalten = (nr) => {
+        const j = fernWahl.indexOf(nr);
+        if (j >= 0) fernWahl.splice(j, 1); else fernWahl.push(nr);
+        los.disabled = !fernWahl.length || fernSendet;
+        malen();
+      };
       const malen = () => {
+        if (karte) karte.malen(fernWahl);
         liste.innerHTML = '';
         (frage.objekte || []).forEach((o) => {
           const b = el('button', 'obj' + (fernWahl.includes(o.nr) ? ' gewaehlt' : '') + (o.erreichbar ? '' : ' nein'));
@@ -274,12 +348,7 @@
           b.append(t);
           const i = fernWahl.indexOf(o.nr);
           if (i >= 0) b.appendChild(el('span', 'reihe', (i + 1) + '.'));
-          b.onclick = () => {
-            const j = fernWahl.indexOf(o.nr);
-            if (j >= 0) fernWahl.splice(j, 1); else fernWahl.push(o.nr);
-            los.disabled = !fernWahl.length || fernSendet;
-            malen();
-          };
+          b.onclick = () => umschalten(o.nr);
           liste.appendChild(b);
         });
       };

@@ -1149,3 +1149,105 @@ dialog h2 {
   font-size:.875rem;
   color:var(--muted)
 }
+/* Übersicht: Karte mit antippbaren Nummern (normal und Vollbild) */
+.karte {
+  position:relative;
+  overflow:hidden;
+  aspect-ratio:var(--seiten,1);
+  width:100%;
+  margin:12px auto;
+  border-radius:8px;
+  background:#202020;
+  cursor:zoom-in
+}
+#fern .karte img {
+  position:absolute;
+  max-width:none;
+  margin:0;
+  border-radius:0;
+  pointer-events:none
+}
+.karte .marke {
+  position:absolute;
+  transform:translate(-50%,-50%);
+  min-width:26px;
+  min-height:0;
+  height:26px;
+  padding:0 5px;
+  border-radius:13px;
+  border:2px solid #1f2933;
+  background:#ffffffe8;
+  color:#1f2933;
+  font-weight:700;
+  font-size:.875rem;
+  line-height:1;
+  box-shadow:0 1px 4px #0008
+}
+.karte .marke.nein {
+  background:#d5d9dee0;
+  color:#66707a;
+  border-color:#8a939c
+}
+.karte .marke.gewaehlt {
+  background:var(--green);
+  color:white;
+  border-color:white
+}
+.karte .marke[data-reihe]::after {
+  content:attr(data-reihe);
+  position:absolute;
+  left:100%;
+  top:-10px;
+  margin-left:2px;
+  padding:1px 5px;
+  border-radius:8px;
+  background:white;
+  color:var(--green);
+  font-size:.75rem
+}
+.karte-voll {
+  position:fixed;
+  inset:0;
+  z-index:99;
+  display:flex;
+  flex-direction:column;
+  background:#111
+}
+.karte-platz {
+  flex:1;
+  min-height:0;
+  display:flex;
+  overflow:auto
+}
+.karte-voll .karte {
+  flex-shrink:0;
+  width:calc(var(--stufe,1) * min(100vw, calc((100dvh - 72px) * var(--seiten,1))));
+  margin:auto;
+  border-radius:0;
+  cursor:default
+}
+.karte-voll .karte .marke {
+  min-width:32px;
+  height:32px;
+  border-radius:16px;
+  font-size:1rem
+}
+.karte-leiste {
+  display:flex;
+  align-items:center;
+  gap:12px;
+  padding:12px 16px;
+  background:#1c1c1c;
+  color:white
+}
+.karte-leiste .zoom {
+  min-width:44px;
+  padding:0;
+  background:#333;
+  color:white;
+  font-size:1.25rem
+}
+.karte-wahl {
+  flex:1;
+  font-size:.9rem
+}

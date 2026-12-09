@@ -5,7 +5,7 @@ const path=require('node:path');
 const vm=require('node:vm');
 
 // DOM-Dummy für Funktionsprüfungen, kein Ersatz für einen visuellen Browsertest.
-function umgebung() {
+function umgebung(extra={}) {
   class Element {
     constructor(tag='div'){this.tagName=tag;this.children=[];this.style={};this.value='';this.textContent='';this.classList={toggle(){}};this.open=false;}
     append(...e){this.children.push(...e);} appendChild(e){this.append(e);return e;}
@@ -20,7 +20,7 @@ function umgebung() {
   const ctx=vm.createContext({document:{getElementById:id=>ids.get(id),createElement:tag=>new Element(tag),querySelectorAll:()=>[],addEventListener(){},hidden:false},navigator:{},
     localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},setInterval(){},setTimeout(){return 1;},clearTimeout(){},
     AbortController,TextDecoder,TextEncoder,URL,Blob,atob,btoa,console,
-    fetch:async(...a)=>{appels.push(a);throw new Error('simulierter Verbindungsabbruch');},PandaStatistik:require('../statistik.js')});
+    fetch:async(...a)=>{appels.push(a);throw new Error('simulierter Verbindungsabbruch');},PandaStatistik:require('../statistik.js'),...extra});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../app.js'),'utf8'),ctx);
   return {ctx,ids,storage,appels};
 }
@@ -89,4 +89,21 @@ test('Lernstand-Fenster zeichnet echte Kennzahlen als Text',()=>{
   assert.match(alles,/Ablage genau \(≤ 5 mm\)\|50 %/);
   assert.match(alles,/64 \/ 64/);
   assert.ok(texte.includes('<b>block</b>'),'Namen bleiben Text, kein HTML');
+});
+// Safari/WebKit bricht fetch() bei multipart ab: dann nach wenigen Versuchen <img> statt Canvas
+test('Live-Bild: Stromlesen scheitert immer -> Wechsel auf <img>, neue Tunneladresse versucht es erneut',async()=>{
+  const abrufe=[];
+  const {ctx,ids}=umgebung({PandaLive:require('../live.js'),ReadableStream:class{},Response:class{get body(){return null;}},
+    createImageBitmap:async()=>{throw new Error('x');},
+    fetch:async(u)=>{abrufe.push(String(u));throw new TypeError('Load cancelled');}});
+  assert.equal(vm.runInContext('stromSelbst',ctx),true);
+  vm.runInContext("setCamera({url:'https://t.invalid',key:'k'},true)",ctx);
+  for (let i=0;i<4;i++) { await new Promise(r=>setImmediate(r)); if (vm.runInContext('stromSelbst',ctx)) await vm.runInContext('liveStarten()',ctx); }
+  assert.ok(abrufe.length>=3 && abrufe.every(u=>/\/stream\?key=k&roh=1&t=/.test(u)),abrufe.join(' '));
+  assert.equal(vm.runInContext('stromSelbst',ctx),false);
+  assert.match(ids.get('cam-img').src,/^https:\/\/t\.invalid\/stream\?key=k&t=/);
+  assert.doesNotMatch(ids.get('cam-img').src,/roh=1/);
+  vm.runInContext("setCamera({url:'https://neu.invalid',key:'k'},true)",ctx);
+  assert.equal(vm.runInContext('stromSelbst',ctx),true);
+  assert.equal(ids.get('cam-img').src,undefined);
 });

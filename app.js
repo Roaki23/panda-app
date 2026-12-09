@@ -160,19 +160,23 @@
   const camText = $('cam-text');
   const camLive = $('cam-live');
   const camHinweis = $('cam-hinweis');
-  const STROM_SELBST = typeof ReadableStream !== 'undefined' && typeof createImageBitmap === 'function' &&
+  const STROM_MOEGLICH = typeof ReadableStream !== 'undefined' && typeof createImageBitmap === 'function' &&
     typeof Response !== 'undefined' && 'body' in Response.prototype && typeof PandaLive !== 'undefined';
+  // Wechselt auf <img>, wenn das Stromlesen in diesem Browser nicht klappt (PandaLive.aufImgWechseln)
+  let stromSelbst = STROM_MOEGLICH;
   const BILD_STOCKT_MS = 2000;   // so lange ohne neues Bild: Hinweis „stockt“ (Bild bleibt stehen)
   const BILD_STILL_MS = 5000;    // so lange ohne neues Bild: eingefroren -> neu verbinden
   const ERSTES_BILD_MS = 12000;  // Verbindungsaufbau bis zum ersten Bild (Kameradienst startet evtl. noch)
-  let camSrc = '';
+  let camSrc = '';               // Strom für <img> (multipart)
+  let stromSrc = '';             // derselbe Strom zum Selbstlesen (roh=1, ohne multipart)
   let camOk = false;
   let camHatBild = false;        // es wurde schon ein Bild gezeichnet (bleibt beim Neuverbinden stehen)
-  const live = { lauf: 0, ctrl: null, timer: null, start: 0, letztes: 0, versuch: 0, dekodiert: false, wartend: null };
+  const live = { lauf: 0, ctrl: null, timer: null, start: 0, letztes: 0, versuch: 0, dekodiert: false, wartend: null,
+    fehlversuche: 0, dekodierFehler: 0, bildGezeigt: false };
   function camShow(ok, text) {
     camOk = ok;
-    const bildDa = ok || (STROM_SELBST && camHatBild);
-    if (STROM_SELBST) camBild.hidden = !bildDa; else camImg.hidden = !ok;
+    const bildDa = ok || (stromSelbst && camHatBild);
+    if (stromSelbst) camBild.hidden = !bildDa; else camImg.hidden = !ok;
     camLive.hidden = !ok;
     camText.textContent = text || '';
     // Über einem stehengebliebenen Bild steht der Hinweis klein am Rand, sonst groß in der Mitte
@@ -195,11 +199,22 @@
   function liveSpaeter(text) {
     liveStoppen();
     if (!camSrc) return;
+    if (PandaLive.aufImgWechseln(live)) { aufImgWechseln(); return; }
     camShow(false, text || (programmLaeuft ? 'Kamera wird vom Programm übernommen …' : 'Kamera nicht erreichbar – neuer Versuch …'));
     const ms = PandaLive.warteZeit(live.versuch++);
     // Mehrfach erfolglos: vielleicht neue Tunneladresse (Agent neu gestartet) – Status gleich neu lesen
     if (live.versuch % 4 === 0) setTimeout(refresh, 0);
     live.timer = setTimeout(liveStarten, ms);
+  }
+  // Stromlesen klappt hier nicht (z. B. Safari und älterer Agent): Bild wie früher als <img>.
+  // Gilt bis zu einer neuen Tunneladresse (dann wird es erneut versucht).
+  function aufImgWechseln() {
+    liveStoppen();
+    stromSelbst = false;
+    camBild.hidden = true;
+    camErr = false;
+    camShow(false, 'Kamera wird verbunden …');
+    camImg.src = camSrc + '&t=' + Date.now();
   }
   async function liveStarten() {
     liveStoppen();
@@ -210,8 +225,12 @@
     live.start = Date.now();
     live.letztes = 0;
     try {
-      const r = await fetch(camSrc + '&t=' + Date.now(), { cache: 'no-store', signal: ctrl.signal });
-      if (!r.ok || !r.body) throw new Error('Kamera ' + r.status);
+      const r = await fetch(stromSrc + '&t=' + Date.now(), { cache: 'no-store', signal: ctrl.signal });
+      if (!r.ok || !r.body) {
+        // 503: Kameradienst gerade weg (Programmstart) – kein Problem dieses Browsers
+        if (lauf === live.lauf) liveSpaeter();
+        return;
+      }
       const leser = r.body.getReader();
       const fuettern = PandaLive.zerleger((jpg) => { if (lauf === live.lauf) bildZeigen(jpg); });
       for (;;) {
@@ -219,9 +238,13 @@
         if (done || lauf !== live.lauf) break;
         fuettern(value);
       }
-      if (lauf === live.lauf) liveSpaeter();   // Strom vom Laptop beendet (z. B. Programmstart)
+      if (lauf === live.lauf) {          // Strom vom Laptop beendet (z. B. Programmstart)
+        if (!live.letztes) live.fehlversuche++;
+        liveSpaeter();
+      }
     } catch (e) {
-      if (lauf === live.lauf) liveSpaeter();
+      // Abbruch durch den Browser selbst (Safari bei multipart) oder Netz weg
+      if (lauf === live.lauf) { live.fehlversuche++; liveSpaeter(); }
     }
   }
   // Nur das neueste Bild zeichnen: kommt eines, während das vorige noch dekodiert wird, ersetzt es
@@ -237,8 +260,15 @@
       camBild.getContext('2d').drawImage(bmp, 0, 0);
       if (bmp.close) bmp.close();
       camHatBild = true;
+      live.bildGezeigt = true;
+      live.fehlversuche = 0;
+      live.dekodierFehler = 0;
       if (!camOk) camShow(true);
-    }).catch(() => { /* einzelnes kaputtes Bild: nächstes abwarten */ }).finally(() => {
+    }).catch(() => {
+      // einzelnes kaputtes Bild: nächstes abwarten; nie eines dekodierbar: auf <img> wechseln
+      live.dekodierFehler++;
+      if (stromSelbst && PandaLive.aufImgWechseln(live)) aufImgWechseln();
+    }).finally(() => {
       live.dekodiert = false;
       const naechstes = live.wartend;
       live.wartend = null;
@@ -247,9 +277,10 @@
   }
   // Wächter: kommen keine neuen Bilder mehr, neu verbinden (ein hängender Strom meldet keinen Fehler)
   setInterval(() => {
-    if (!STROM_SELBST || !camSrc || document.hidden || !live.ctrl) return;
+    if (!stromSelbst || !camSrc || document.hidden || !live.ctrl) return;
     const jetzt = Date.now();
     if (live.letztes ? jetzt - live.letztes > BILD_STILL_MS : jetzt - live.start > ERSTES_BILD_MS) {
+      if (!live.letztes) live.fehlversuche++;   // Verbindung steht, aber nie ein Bild
       liveSpaeter(live.letztes ? 'Bild eingefroren – wird neu verbunden …' : undefined);
     } else if (camOk && live.letztes && jetzt - live.letztes > BILD_STOCKT_MS) {
       camShow(false, 'Bild stockt …');
@@ -268,17 +299,23 @@
     const src = kamera.url + '/stream?key=' + encodeURIComponent(kamera.key);
     if (src !== camSrc) {
       camSrc = src;
+      stromSrc = typeof PandaLive !== 'undefined' ? PandaLive.stromAdresse(kamera.url, kamera.key) : src;
       camErr = false;
       live.versuch = 0;
+      // neue Adresse (z. B. Agent neu gestartet): Stromlesen wieder versuchen
+      live.fehlversuche = 0;
+      live.dekodierFehler = 0;
+      live.bildGezeigt = false;
+      if (STROM_MOEGLICH && !stromSelbst) { stromSelbst = true; camImg.removeAttribute('src'); camImg.hidden = true; }
       camShow(false, 'Kamera wird verbunden …');
-      if (STROM_SELBST) liveStarten(); else camImg.src = src;
-    } else if (STROM_SELBST && !live.ctrl && !live.timer && !document.hidden) {
+      if (stromSelbst) liveStarten(); else camImg.src = src;
+    } else if (stromSelbst && !live.ctrl && !live.timer && !document.hidden) {
       liveStarten();   // Sicherheitsnetz: weder Strom noch geplanter Versuch
     }
   }
   // Notweg (<img>): abgerissenen Strom (z. B. beim Programmstart) alle 5 s neu verbinden
   setInterval(() => {
-    if (STROM_SELBST || !camSrc || camOk) return;
+    if (stromSelbst || !camSrc || camOk) return;
     if (!camErr && camImg.naturalWidth > 0) { camShow(true); return; }
     camErr = false;
     camImg.src = camSrc + '&t=' + Date.now();
@@ -286,7 +323,7 @@
   // sanft = bei Zustandswechseln: einen Strom, der gerade frische Bilder liefert, nicht unterbrechen
   function reconnectCamera(sanft) {
     if (!camSrc) return;
-    if (STROM_SELBST) {
+    if (stromSelbst) {
       if (sanft === true && live.ctrl && live.letztes && Date.now() - live.letztes < 1500) return;
       live.versuch = 0;
       camShow(false, 'Kamera wird neu verbunden …');
@@ -299,7 +336,7 @@
   }
   // Tab/App wieder sichtbar: Live-Bild und Status sofort auffrischen; unsichtbar: Strom anhalten
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { if (STROM_SELBST) liveStoppen(); return; }
+    if (document.hidden) { if (stromSelbst) liveStoppen(); return; }
     reconnectCamera();
     if (hasCfg()) refresh();
   });
@@ -1070,6 +1107,108 @@
   };
   setTimeout(statistikLaden, 2000);
   setInterval(()=>{if(!document.hidden)statistikLaden();},15000);
+
+  // ---------- Ereignisse: Fehler, Warnungen und Ergebnisse des Roboters ----------
+  // Vom Laborrechner (/ereignisse -> werkzeuge/pwa_ereignisse.py liest das Ende von logs/panda.log).
+  // Bewertung und Erklärungen: Regel-Tabelle in ereignisse.js. Während eines Laufs alle 2 s, sonst
+  // alle 15 s; der Laptop antwortet mit „unverändert“, wenn sich nichts getan hat (?seit=stand).
+  const ereig = { daten: null, stand: '', busy: false, zeit: 0, auswahl: '', lief: null };
+  const EREIG_STUFE = { fehler: 'Fehler', warnung: 'Warnung', info: 'Info', ok: 'OK' };
+  async function ereignisseLaden() {
+    if (ereig.busy || typeof PandaEreignisse === 'undefined') return;
+    if (!direkt || !direktOk) {
+      $('ereignis-stand').textContent = 'Ereignisse nur über die Direktverbindung zum Laborrechner – gerade nicht erreichbar.' + (ereig.daten ? ' Anzeige ist älter.' : '');
+      return;
+    }
+    ereig.busy = true;
+    ereig.zeit = Date.now();
+    try {
+      const d = await (await direktFetch('/ereignisse' + (ereig.stand ? '?seit=' + encodeURIComponent(ereig.stand) : ''), null, 15000)).json();
+      if (!d.unveraendert) { ereig.daten = d; ereig.stand = d.stand || ''; }
+      ereignisseMalen();
+      $('ereignis-stand').textContent = 'Aus logs/panda.log · geprüft ' + new Date().toLocaleTimeString('de-DE') +
+        (programmLaeuft ? ' · aktualisiert alle 2 s' : '') + (ereig.daten && ereig.daten.fehler ? ' · ' + ereig.daten.fehler : '');
+    } catch (e) {
+      $('ereignis-stand').textContent = 'Ereignisse nicht erreichbar (Panda Agent aktualisieren?).' + (ereig.daten ? ' Anzeige ist älter.' : '');
+    } finally {
+      ereig.busy = false;
+    }
+  }
+  function ereignisseMalen() {
+    const E = PandaEreignisse;
+    const laeufe = (ereig.daten && ereig.daten.laeufe) || [];
+    const wahl = $('ereignis-lauf');
+    const schluessel = (l) => String(l.id || l.start);
+    wahl.replaceChildren(...laeufe.map((l, i) => {
+      const k = E.laufKopf(l, i === 0 && programmLaeuft);
+      const o = el('option', '', (l.start ? String(l.start).slice(11, 16) : '?') + ' ' + k.text.split(' · ')[0].replace(/ \d\d:\d\d.*$/, '') + ' – ' + k.wort);
+      o.value = schluessel(l);
+      return o;
+    }));
+    // Ohne eigene Wahl folgt die Anzeige immer dem neuesten Lauf
+    let lauf = laeufe.find(l => schluessel(l) === ereig.auswahl) || laeufe[0];
+    if (!lauf) {
+      $('ereignis-kopf').textContent = 'Keine Läufe im Protokoll gefunden.';
+      $('ereignis-objekte').replaceChildren();
+      $('ereignis-liste').replaceChildren();
+      return;
+    }
+    wahl.value = schluessel(lauf);
+    const neuester = lauf === laeufe[0];
+    const k = E.laufKopf(lauf, neuester && programmLaeuft);
+    const z = E.zaehlen(lauf);
+    const kopf = $('ereignis-kopf');
+    kopf.className = 'ereignis-kopf stufe-' + k.stufe;
+    kopf.replaceChildren(el('strong', '', k.wort.charAt(0).toUpperCase() + k.wort.slice(1)), el('span', '', ' · ' + k.text),
+      el('span', 'ereignis-zahl', (z.fehler ? z.fehler + ' Fehler' : 'keine Fehler') + ' · ' + (z.warnung ? z.warnung + ' Warnung' + (z.warnung > 1 ? 'en' : '') : 'keine Warnungen')));
+    $('ereignis-objekte').replaceChildren(...(lauf.objekte || []).map((o) => {
+      const r = E.objektZeile(o);
+      const li = el('li', 'stufe-' + r.stufe);
+      li.append(el('span', 'ereignis-marke', EREIG_STUFE[r.stufe] || r.stufe), el('strong', '', r.name), el('span', '', ' ' + r.text));
+      if (r.tun) li.append(el('small', '', r.tun));
+      return li;
+    }));
+    const nurWichtig = $('ereignis-wichtig').checked;
+    // gleiche Meldungen direkt hintereinander zusammenfassen (z. B. mehrmals „Vorschließen gestoppt“)
+    const zeilen = [];
+    for (const m of lauf.meldungen || []) {
+      const b = E.bewerten(m);
+      if (nurWichtig && b.stufe !== 'fehler' && b.stufe !== 'warnung') continue;
+      const vorige = zeilen[zeilen.length - 1];
+      if (vorige && vorige.titel === b.titel && vorige.stufe === b.stufe) { vorige.anzahl++; vorige.bis = b.zeit; vorige.text = b.text; continue; }
+      zeilen.push(Object.assign(b, { anzahl: 1, bis: null }));
+    }
+    $('ereignis-liste').replaceChildren(...zeilen.reverse().map((b) => {
+      const li = el('li', 'ereignis stufe-' + b.stufe);
+      li.append(el('time', '', String(b.bis || b.zeit || '').slice(0, 8)),   // bei mehreren: die letzte
+        el('span', 'ereignis-marke', EREIG_STUFE[b.stufe] || b.stufe));
+      const inhalt = el('div', 'ereignis-inhalt');
+      inhalt.append(el('strong', '', b.titel + (b.anzahl > 1 ? ' (' + b.anzahl + '×, seit ' + String(b.zeit).slice(0, 5) + ')' : '')));
+      if (b.erklaerung) inhalt.append(el('p', '', b.erklaerung));
+      const roh = el('details');
+      roh.append(el('summary', '', 'Meldung im Protokoll'), el('code', '', b.text + (b.zusatz ? '\n' + b.zusatz : '')));
+      inhalt.append(roh);
+      li.append(inhalt);
+      return li;
+    }));
+    if (!zeilen.length) $('ereignis-liste').append(el('li', 'empty', nurWichtig ? 'Keine Fehler oder Warnungen in diesem Lauf.' : 'Keine Meldungen.'));
+  }
+  $('ereignis-lauf').onchange = () => {
+    const laeufe = (ereig.daten && ereig.daten.laeufe) || [];
+    const v = $('ereignis-lauf').value;
+    ereig.auswahl = laeufe.length && v === String(laeufe[0].id || laeufe[0].start) ? '' : v;   // neuester = folgen
+    ereignisseMalen();
+  };
+  $('ereignis-wichtig').onchange = () => { if (ereig.daten) ereignisseMalen(); };
+  (function ereignisSchleife() {
+    const takt = programmLaeuft ? 2000 : 15000;
+    const wechsel = ereig.lief !== programmLaeuft;   // Start/Ende: sofort nachsehen
+    if (!document.hidden && direkt && direktOk && (wechsel || Date.now() - ereig.zeit >= takt)) {
+      ereig.lief = programmLaeuft;
+      ereignisseLaden();
+    }
+    setTimeout(ereignisSchleife, 1000);
+  })();
 
   // ---------- Lernstand: Wirkt das Lernen? (eigenes Fenster) ----------
   // Daten vom Laborrechner (/lernstand -> werkzeuge/pwa_lernstand.py, Datenbank nur lesend).

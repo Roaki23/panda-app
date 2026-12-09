@@ -63,7 +63,25 @@
     return Math.min(5000, 500 * Math.pow(2, Math.max(0, versuch)));
   }
 
-  const api = { zerleger, warteZeit };
+  // Adresse für das Stromlesen per fetch. roh=1: Der Laptop schickt dieselben Bytes als
+  // application/octet-stream statt multipart/x-mixed-replace. Grund: Safari/WebKit (auf dem iPhone
+  // auch Chrome und Firefox) bricht jeden fetch() mit multipart-Antwort sofort ab – das kann dort
+  // nur <img>. Ältere Agents ohne roh=1 schicken weiter multipart (Chrome/Firefox lesen das).
+  function stromAdresse(url, key) {
+    return url + '/stream?key=' + encodeURIComponent(key) + '&roh=1';
+  }
+  // Soll die Seite das Stromlesen aufgeben und das Bild wie früher als <img> zeigen? Nur wenn per
+  // fetch noch nie ein Bild ankam und es mehrfach scheiterte (Abbruch oder nicht dekodierbar),
+  // z. B. Safari mit einem Agent, der noch kein roh=1 kennt. Kam schon einmal ein Bild, liegt ein
+  // Abriss am Laptop (Programmstart, Tunnel) – dann weiter neu verbinden statt umschalten.
+  const FEHLVERSUCHE_BIS_IMG = 3;
+  const DEKODIERFEHLER_BIS_IMG = 5;
+  function aufImgWechseln(z) {
+    if (z.bildGezeigt) return false;
+    return (z.fehlversuche || 0) >= FEHLVERSUCHE_BIS_IMG || (z.dekodierFehler || 0) >= DEKODIERFEHLER_BIS_IMG;
+  }
+
+  const api = { zerleger, warteZeit, stromAdresse, aufImgWechseln };
   if (typeof module !== 'undefined') module.exports = api;
   else root.PandaLive = api;
 })(globalThis);

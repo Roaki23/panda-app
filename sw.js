@@ -1,5 +1,5 @@
-const CACHE = 'panda-v12';
-const DATEIEN = ['./', './index.html', './dashboard.css', './statistik.js', './live.js', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+const CACHE = 'panda-v13';
+const DATEIEN = ['./', './index.html', './dashboard.css', './statistik.js', './live.js', './ereignisse.js', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const URLs = new Set(DATEIEN.map(p => new URL(p, self.registration.scope).href));
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(DATEIEN)).then(() => self.skipWaiting()));

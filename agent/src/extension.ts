@@ -112,6 +112,24 @@ async function lernstandLesen() {
   });
   try { return await lernstandAuftrag; } finally { lernstandAuftrag = null; }
 }
+// Ereignisse (Fehler, Warnungen, Ergebnis je Objekt, Lauf-Zusammenfassung) aus dem Ende von
+// v2/logs/panda.log: werkzeuge/pwa_ereignisse.py (nur lesen, ~50 ms). Die PWA fragt während eines
+// Laufs alle 2 s; mehrere Geräte teilen sich ein Ergebnis (höchstens alle 1,5 s neu gelesen).
+let ereignisseCache: { stand: string; text: string } | null = null;
+let ereignisseZeit = 0;
+let ereignisseAuftrag: Promise<{ stand: string; text: string }> | null = null;
+async function ereignisseLesen() {
+  if (ereignisseCache && Date.now() - ereignisseZeit < 1500) return ereignisseCache;
+  if (!ereignisseAuftrag) ereignisseAuftrag = pythonWerkzeug('pwa_ereignisse.py', []).then(text => {
+    const daten = JSON.parse(text);
+    delete daten.zeit;   // ändert sich bei jedem Aufruf, gehört nicht zum Stand
+    const stand = crypto.createHash('sha1').update(JSON.stringify(daten)).digest('hex').slice(0, 16);
+    ereignisseCache = { stand, text: JSON.stringify({ ...daten, stand, zeit: new Date().toISOString() }) };
+    ereignisseZeit = Date.now();
+    return ereignisseCache;
+  });
+  try { return await ereignisseAuftrag; } finally { ereignisseAuftrag = null; }
+}
 let statistikZeit = 0;
 let statistikAuftrag: Promise<any> | null = null;
 async function statistikLesen() {
@@ -405,6 +423,7 @@ function bodyLesen(req: http.IncomingMessage): Promise<string> {
 //   POST /befehl               {"action": "start" | "erkennen" | "antwort" | "aufgabe", ...} -> Ergebnis
 //   GET  /bericht              HTML-Bericht des letzten Laufs (mit Fotos: nur hier, nie über GitHub)
 //   GET  /lernstand            Kennzahlen: Wirkt das Lernen? (Datenbank nur lesend, werkzeuge/pwa_lernstand.py)
+//   GET  /ereignisse           Fehler, Warnungen, Ergebnis je Objekt der letzten Läufe (?seit=stand: nur bei Änderung)
 function proxyStarten() {
   if (proxy) return;
   proxy = http.createServer(async (req, res) => {
@@ -442,6 +461,21 @@ function proxyStarten() {
       catch (e) {
         log(`Lernstand: ${String(e)}`);
         jsonAntwort(res, 500, { message: 'Lernstand nicht lesbar (werkzeuge/pwa_lernstand.py vorhanden? git pull?)' });
+      }
+      return;
+    }
+    if (url.pathname === '/ereignisse' && req.method === 'GET') {
+      try {
+        const e = await ereignisseLesen();
+        // seit = Stand, den die PWA schon hat: dann nur „unverändert“ statt der ganzen Liste
+        if (url.searchParams.get('seit') === e.stand) jsonAntwort(res, 200, { stand: e.stand, unveraendert: true });
+        else {
+          res.writeHead(200, { ...CORS, 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(e.text);
+        }
+      } catch (e) {
+        log(`Ereignisse: ${String(e)}`);
+        jsonAntwort(res, 500, { message: 'Ereignisse nicht lesbar (werkzeuge/pwa_ereignisse.py vorhanden? git pull?)' });
       }
       return;
     }
@@ -488,10 +522,17 @@ function proxyStarten() {
       res.end();
       return;
     }
+    // roh=1 (PWA liest den Strom per fetch selbst): dieselben Bytes, aber nicht als multipart
+    // ausgewiesen. Safari/WebKit (auf dem iPhone jeder Browser) bricht fetch() bei
+    // multipart/x-mixed-replace sofort ab – nur <img> darf das dort. Die Bildgrenzen stehen
+    // weiterhin im Strom (--bild, Content-Length), live.js zerlegt sie selbst.
+    const roh = url.pathname === '/stream' && url.searchParams.get('roh') === '1';
     const up = http.get({ host: '127.0.0.1', port: KAMERA_PORT, path: url.pathname }, (r) => {
+      const typ = r.headers['content-type'] ?? 'application/octet-stream';
       res.writeHead(r.statusCode ?? 502, {
         ...CORS,
-        'Content-Type': r.headers['content-type'] ?? 'application/octet-stream',
+        'Content-Type': roh && /^multipart\//i.test(typ) ? 'application/octet-stream' : typ,
+        'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-cache, no-store',   // Live-Bild nie zwischenspeichern/puffern
         'X-Accel-Buffering': 'no',
       });

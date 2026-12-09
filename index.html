@@ -13,6 +13,8 @@
 </script>
 <script src="live.js" defer>
 </script>
+<script src="ereignisse.js" defer>
+</script>
 <script src="app.js" defer>
 </script>
 <title>Panda · Leitstand</title>
@@ -27,6 +29,8 @@
 <nav aria-label="Hauptnavigation">
 <a href="#leitstand" class="active">
 <span aria-hidden="true">▦</span> Übersicht</a>
+<a href="#ereignisse">
+<span aria-hidden="true">⚠</span> Ereignisse</a>
 <a href="#erkennung">
 <span aria-hidden="true">◎</span> Erkennung</a>
 <a href="#statistik">
@@ -107,6 +111,28 @@
 <p class="micro">Die Sicherheitsbestätigung erscheint vor der Bewegung. Stopp hält das Programm nach der aktuellen Bewegung an – kein Ersatz für den Not-Halt.</p>
 <div class="lauf" id="lauf" role="status" hidden>
 </div>
+</div>
+</section>
+<section class="panel ereignisse-panel" id="ereignisse" aria-labelledby="ereignisse-titel">
+<div class="panel-heading">
+<div>
+<p class="eyebrow">ROBOTER MELDET</p>
+<h2 id="ereignisse-titel">Ereignisse</h2>
+</div>
+<div class="ereignis-knoepfe">
+<label class="ereignis-filter">
+<input type="checkbox" id="ereignis-wichtig"> nur Fehler &amp; Warnungen</label>
+<select id="ereignis-lauf" aria-label="Lauf wählen">
+</select>
+</div>
+</div>
+<div class="panel-content">
+<div class="ereignis-kopf" id="ereignis-kopf" role="status">Noch keine Ereignisse geladen.</div>
+<ul class="ereignis-objekte" id="ereignis-objekte" aria-label="Ergebnis je Objekt">
+</ul>
+<ol class="ereignis-liste" id="ereignis-liste" aria-label="Meldungen, neueste oben">
+</ol>
+<p class="micro" id="ereignis-stand">Aus dem Protokoll des Laborrechners (logs/panda.log), nur über die Direktverbindung.</p>
 </div>
 </section>
 <section class="panel detection-panel" id="erkennung" aria-labelledby="erkennung-title">

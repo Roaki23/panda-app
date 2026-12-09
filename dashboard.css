@@ -1481,3 +1481,151 @@ dialog h2 {
     grid-template-columns:34px 1fr
   }
 }
+/* ---------- Ereignisse (Fehler, Warnungen, Ergebnis je Objekt) ---------- */
+.ereignisse-panel {
+  grid-column:1/-1
+}
+.ereignis-knoepfe {
+  display:flex;
+  gap:12px;
+  align-items:center;
+  flex-wrap:wrap;
+  justify-content:flex-end
+}
+.ereignis-filter {
+  font-size:.8125rem;
+  color:var(--muted);
+  display:flex;
+  gap:6px;
+  align-items:center
+;
+  white-space:nowrap
+}
+.ereignis-filter input {
+  width:auto;
+  height:auto;
+  margin:0;
+  padding:0
+}
+.ereignis-knoepfe select {
+  max-width:min(70vw,340px)
+}
+.ereignis-kopf {
+  padding:10px 12px;
+  border-radius:8px;
+  background:#f1f4f8;
+  font-size:.875rem;
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px 8px;
+  align-items:baseline
+}
+.ereignis-zahl {
+  margin-left:auto;
+  color:var(--muted);
+  font-size:.8125rem
+}
+.ereignis-objekte,.ereignis-liste {
+  list-style:none;
+  margin:12px 0 0;
+  padding:0
+}
+.ereignis-objekte li {
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px 8px;
+  align-items:baseline;
+  padding:6px 10px;
+  border-left:4px solid #cbd5e1;
+  font-size:.875rem
+}
+.ereignis-objekte li small {
+  flex-basis:100%;
+  color:var(--muted)
+}
+.ereignis-liste {
+  max-height:420px;
+  overflow:auto;
+  border-top:1px solid var(--line)
+}
+.ereignis {
+  display:grid;
+  grid-template-columns:4.6em 5.2em 1fr;
+  gap:8px;
+  padding:8px 10px;
+  border-bottom:1px solid var(--line);
+  border-left:4px solid #cbd5e1;
+  font-size:.875rem
+}
+.ereignis time {
+  color:var(--muted);
+  font-variant-numeric:tabular-nums
+}
+.ereignis-inhalt p {
+  margin:2px 0 0;
+  color:var(--text)
+}
+.ereignis-inhalt details {
+  margin-top:2px
+}
+.ereignis-inhalt summary {
+  font-size:.75rem;
+  color:var(--muted);
+  cursor:pointer
+}
+.ereignis-inhalt code {
+  display:block;
+  white-space:pre-wrap;
+  word-break:break-word;
+  font-size:.75rem;
+  color:var(--muted);
+  margin-top:4px
+}
+.ereignis-marke {
+  display:inline-block;
+  font-size:.6875rem;
+  font-weight:700;
+  text-transform:uppercase;
+  letter-spacing:.03em;
+  padding:2px 6px;
+  border-radius:4px;
+  background:#e2e8f0;
+  color:#475569;
+  align-self:start;
+  text-align:center
+}
+.stufe-fehler,li.stufe-fehler { border-left-color:#d93a2f }
+.stufe-fehler .ereignis-marke { background:#fde2df; color:#a6372e }
+.ereignis-kopf.stufe-fehler { background:#fff0ee; color:#a6372e }
+.stufe-warnung,li.stufe-warnung { border-left-color:#e0a526 }
+.stufe-warnung .ereignis-marke { background:#fdf0cf; color:#8a5a00 }
+.stufe-ok,li.stufe-ok { border-left-color:#2f9e5b }
+.stufe-ok .ereignis-marke { background:#dcf3e5; color:#1d6b3e }
+.ereignis-kopf.stufe-ok { background:#eaf7ef; color:#1d6b3e }
+.ereignis-liste .empty {
+  padding:10px;
+  color:var(--muted);
+  font-size:.875rem
+}
+@media(max-width:640px) {
+  .ereignisse-panel .panel-heading {
+    flex-wrap:wrap
+  }
+  .ereignis-knoepfe {
+    width:100%;
+    justify-content:space-between
+  }
+  .ereignis-knoepfe select {
+    max-width:100%;
+    flex:1 1 100%
+  }
+  .ereignis .ereignis-marke {
+    justify-self:start
+  }
+  .ereignis {
+    grid-template-columns:4.6em 1fr
+  }
+  .ereignis .ereignis-inhalt {
+    grid-column:1/-1
+  }
+}

@@ -517,6 +517,22 @@
     runAction('start', { objekt: selected }, 'Programm gestartet');
   };
   $('btn-erkennen').onclick = () => runAction('erkennen', null, 'Objekte erkannt');
+  // Stopp: sofort, ohne Rückfrage und unabhängig von anderen laufenden Befehlen (kein Not-Halt)
+  $('btn-stopp').onclick = async () => {
+    if (!hasCfg()) return openSettings();
+    const b = $('btn-stopp');
+    b.disabled = true;
+    setStatus('Stopp wird gesendet …', 'warn');
+    try {
+      const r = await befehl('stopp');
+      setStatus((r && r.message) || 'Stopp gesendet', r && r.state === 'done' ? 'warn' : 'err');
+    } catch (e) {
+      setStatus('Stopp nicht angekommen – am Laborrechner Strg+C oder Not-Halt! (' + e.message + ')', 'err');
+    } finally {
+      b.disabled = false;
+      setTimeout(refresh, 1500);
+    }
+  };
   $('objekt-suche').oninput = () => renderObjects(lastObjects);
   $('kamera-neu').onclick = reconnectCamera;
   document.querySelectorAll('input[name="ablage"]').forEach(r => r.onchange = () => {

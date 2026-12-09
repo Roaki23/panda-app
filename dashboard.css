@@ -366,6 +366,19 @@ select {
 .start+.micro {
   margin-top:10px
 }
+.stopp {
+  width:100%;
+  margin-top:8px;
+  font-size:1rem;
+  display:flex;
+  justify-content:space-between;
+  padding:14px 18px;
+  background:#c62828;
+  color:#fff
+}
+.stopp+.micro {
+  margin-top:10px
+}
 .lauf {
   margin-top:12px;
   padding:12px;

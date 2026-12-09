@@ -25,7 +25,7 @@ const PROGRAMM_LOG = path.join(PANDA_DIR, 'v2', 'logs', 'panda.log');
 const DRY_RUN = false;
 // =========================
 
-const ALLOWED_ACTIONS = ['start', 'erkennen', 'antwort', 'objekt_anlegen', 'aufgabe'];
+const ALLOWED_ACTIONS = ['start', 'erkennen', 'antwort', 'objekt_anlegen', 'aufgabe', 'stopp'];
 const POLL_MS = 10_000;              // Befehle alle 10 s abfragen
 const POLL_FRAGE_MS = 3_000;         // ... alle 3 s, solange das Programm auf eine Antwort wartet
 const FRAGE_MS = 1_500;              // so oft nach neuen Fragen des Programms sehen
@@ -809,9 +809,60 @@ async function aktionAufgabe(cmd: any): Promise<Ergebnis> {
     + (testmodus ? ' – Testmodus, Roboter fährt nicht' : '') };
 }
 
+// Stopp aus der PWA: wie Strg+C am Laborrechner. Version 2 fängt das ab (KeyboardInterrupt):
+// Regler sauber beenden, Arm bleibt stehen (kein Heimfahren). Nur EIN Signal schicken, ein zweites
+// würde das Aufräumen unterbrechen. Kein Not-Halt: eine laufende Fahrt endet erst noch.
+// Nur echte Python-Prozesse des Programms (nicht etwa eine Shell, deren Befehlszeile den Namen enthält).
+function programmPids(): number[] {
+  const pids: number[] = [];
+  for (const name of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const argv = fs.readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0').filter(Boolean);
+      if (argv.length && /^python/.test(path.basename(argv[0]))
+          && argv.slice(1).some((a) => path.basename(a) === 'panda_kamera_hoch.py')) pids.push(Number(name));
+    } catch {
+      /* Prozess schon weg */
+    }
+  }
+  return pids;
+}
+
+async function signalAnProgramm(): Promise<boolean> {
+  let ok = false;
+  for (const pid of programmPids()) {
+    try {
+      process.kill(pid, 'SIGINT');
+      ok = true;
+    } catch {
+      /* schon beendet */
+    }
+  }
+  return ok;
+}
+
+async function aktionStopp(): Promise<Ergebnis> {
+  if (await programmLaeuft()) {
+    const ok = await signalAnProgramm();
+    log(`Stopp aus der PWA: ${ok ? 'Strg+C an das Programm gesendet' : 'Signal fehlgeschlagen'}`);
+    return ok
+      ? { state: 'done', message: 'Stopp gesendet – der Arm bleibt nach der aktuellen Bewegung stehen.' }
+      : { state: 'error', message: 'Stopp fehlgeschlagen – am Laborrechner Strg+C oder Not-Halt.' };
+  }
+  const belegt = terminalBelegt();
+  if (belegt && terminal && terminal.exitStatus === undefined) {
+    terminal.sendText('\x03', false);   // Strg+C im Terminal „Panda“ (z. B. Anlernen)
+    log(`Stopp aus der PWA: Strg+C im Terminal „Panda“ (${belegt})`);
+    return { state: 'done', message: `Stopp gesendet an „${belegt}“ im Terminal „Panda“.` };
+  }
+  return { state: 'error', message: 'Es läuft gerade nichts, das gestoppt werden kann.' };
+}
+
 // Aktionen nacheinander, egal ob sie über GitHub oder direkt über den Tunnel kommen
 let aktionKette: Promise<unknown> = Promise.resolve();
 function aktionSeriell(cmd: any): Promise<Ergebnis> {
+  // Stopp nie hinter andere Befehle einreihen
+  if (String(cmd?.action) === 'stopp') return aktionStopp();
   const lauf = aktionKette.then(() => runAction(cmd));
   aktionKette = lauf.catch(() => undefined);
   return lauf;

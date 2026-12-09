@@ -376,6 +376,19 @@ select {
   background:#c62828;
   color:#fff
 }
+.posen {
+  display:grid;
+  grid-template-columns:repeat(3, 1fr);
+  gap:8px;
+  margin-top:8px
+}
+.posen .pose {
+  padding:10px 6px;
+  font-size:.9rem
+}
+.posen+.micro {
+  margin-top:10px
+}
 .stopp+.micro {
   margin-top:10px
 }

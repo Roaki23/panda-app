@@ -25,7 +25,14 @@ const PROGRAMM_LOG = path.join(PANDA_DIR, 'v2', 'logs', 'panda.log');
 const DRY_RUN = false;
 // =========================
 
-const ALLOWED_ACTIONS = ['start', 'erkennen', 'antwort', 'objekt_anlegen', 'aufgabe', 'stopp'];
+const ALLOWED_ACTIONS = ['start', 'erkennen', 'antwort', 'objekt_anlegen', 'aufgabe', 'stopp', 'pose'];
+// Knöpfe „Greifer öffnen“, „Home“, „Parken“: kleine Skripte aus v2 (fragen vor dem Fahren in der PWA nach)
+const POSEN: Record<string, { skript: string; args: string; name: string }> = {
+  greifer: { skript: 'panda_oeffnen_home.py', args: '--nur-greifer', name: 'Greifer öffnen' },
+  home: { skript: 'panda_home.py', args: '', name: 'Home-Position' },
+  park: { skript: 'panda_park.py', args: '', name: 'Parken' },
+};
+const ROBOTER_SKRIPTE = ['panda_kamera_hoch.py', 'objekt_einlernen.py', ...new Set(Object.values(POSEN).map((p) => p.skript))];
 const POLL_MS = 10_000;              // Befehle alle 10 s abfragen
 const POLL_FRAGE_MS = 3_000;         // ... alle 3 s, solange das Programm auf eine Antwort wartet
 const FRAGE_MS = 1_500;              // so oft nach neuen Fragen des Programms sehen
@@ -222,7 +229,8 @@ function warte(ms: number) {
 
 function programmLaeuft(): Promise<boolean> {
   return new Promise((res) => {
-    execFile('pgrep', ['-f', 'python.* (panda_kamera_hoch|objekt_einlernen)\\.py'], (err) => res(!err));
+    const namen = ROBOTER_SKRIPTE.map((s) => s.replace('.py', '')).join('|');
+    execFile('pgrep', ['-f', `python.* (${namen})\\.py`], (err) => res(!err));
   });
 }
 
@@ -639,6 +647,26 @@ async function aktionStart(cmd: any): Promise<Ergebnis> {
   return { state: 'done', message: objekt ? `gestartet: ${objekt}` : 'gestartet' };
 }
 
+async function aktionPose(cmd: any): Promise<Ergebnis> {
+  const pose = POSEN[String(cmd.ziel)];
+  if (!pose) return { state: 'error', message: 'Unbekanntes Ziel' };
+  if (startZeit || await programmLaeuft()) return { state: 'error', message: 'Es läuft gerade ein Programm – erst nach dem Ende' };
+  const belegt = terminalBelegt();
+  if (belegt) return { state: 'error', message: `Terminal „Panda“ ist noch belegt (${belegt}) – erst dort beenden` };
+  sperreBis = Date.now() + START_SPERRE_MS;
+  startZeit = Date.now();
+  startLogMtime = logMtime();
+  letzterLauf = null;
+  lastBeat = 0;
+  fs.mkdirSync(FERN_DIR, { recursive: true });
+  for (const f of ['anfrage.json', 'anfrage.jpg', 'antwort.json']) fs.rmSync(path.join(FERN_DIR, f), { force: true });
+  const optionen = `${pose.args}${DRY_RUN ? ' --dry-run' : ''}`.trim();
+  // Fragen (Arbeitsraum frei? Teil fällt herunter?) kommen über KI_ARM_FERN in die PWA
+  imTerminalStarten(pose.name, `cd ~/panda-test/v2 && KI_ARM_FERN=${FERN_DIR} ../bin/python ${pose.skript} ${optionen}`.trim());
+  log(`${pose.name} aus der PWA gestartet`);
+  return { state: 'done', message: `${pose.name}: gestartet – bitte die Frage bestätigen` };
+}
+
 async function aktionErkennen(): Promise<Ergebnis> {
   if (await programmLaeuft()) return { state: 'error', message: 'Programm läuft gerade' };
   if (!vorschau) {
@@ -837,7 +865,7 @@ function programmPids(): number[] {
     try {
       const argv = fs.readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0').filter(Boolean);
       if (argv.length && /^python/.test(path.basename(argv[0]))
-          && argv.slice(1).some((a) => path.basename(a) === 'panda_kamera_hoch.py')) pids.push(Number(name));
+          && argv.slice(1).some((a) => ROBOTER_SKRIPTE.includes(path.basename(a)))) pids.push(Number(name));
     } catch {
       /* Prozess schon weg */
     }
@@ -890,6 +918,7 @@ async function runAction(cmd: any): Promise<Ergebnis> {
   if (!ALLOWED_ACTIONS.includes(action)) return { state: 'error', message: 'Aktion nicht erlaubt' };
   if (action === 'start') return aktionStart(cmd);
   if (action === 'erkennen') return aktionErkennen();
+  if (action === 'pose') return aktionPose(cmd);
   if (action === 'antwort') return aktionAntwort(cmd);
   if (action === 'aufgabe') return aktionAufgabe(cmd);
   if (action === 'objekt_anlegen') {

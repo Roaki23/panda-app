@@ -23,6 +23,7 @@
     $('btn-start').disabled = disabled || programmLaeuft;
     const r = $('btn-erkennen');
     if (r) r.disabled = disabled || programmLaeuft;
+    document.querySelectorAll('button.pose').forEach(b => { b.disabled = disabled || programmLaeuft; });
   }
 
   // ---------- Einstellungen ----------
@@ -578,7 +579,7 @@
       setStatus('Befehl wird gesendet …', 'warn');
       const result = await befehl(action, extra);
       if (result && result.objects) { erkennungZeit = result.zeit; direkteErkennungZeit = result.zeit; renderObjects(result.objects); }
-      if (action === 'start' && result?.state === 'done') programmLaeuft = true;
+      if ((action === 'start' || action === 'pose') && result?.state === 'done') programmLaeuft = true;
       if (!result) setStatus('Keine Antwort vom Laptop', 'err');
       else if (result.state === 'done') setStatus(result.message || doneText, 'ok');
       else setStatus(result.message || 'Fehler', 'err');
@@ -599,6 +600,10 @@
     runAction('start', { objekt: selected }, 'Programm gestartet');
   };
   $('btn-erkennen').onclick = () => runAction('erkennen', null, 'Objekte erkannt');
+  // Greifer öffnen / Home / Parken: das Skript fragt vor dem Fahren hier in der App nach
+  document.querySelectorAll('button.pose').forEach(b => {
+    b.onclick = () => runAction('pose', { ziel: b.dataset.ziel }, b.textContent + ' gestartet');
+  });
   // Stopp: sofort, ohne Rückfrage und unabhängig von anderen laufenden Befehlen (kein Not-Halt)
   $('btn-stopp').onclick = async () => {
     if (!hasCfg()) return openSettings();

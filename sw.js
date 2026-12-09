@@ -1,4 +1,4 @@
-const CACHE = 'panda-v10';
+const CACHE = 'panda-v11';
 const DATEIEN = ['./', './index.html', './dashboard.css', './statistik.js', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const URLs = new Set(DATEIEN.map(p => new URL(p, self.registration.scope).href));
 self.addEventListener('install', e => {
